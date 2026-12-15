@@ -1,0 +1,353 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import DOMPurify from 'dompurify'
+import type { User } from 'firebase/auth'
+import {
+  claimUsername,
+  logOut,
+  readProfile,
+  register,
+  saveAdminPuzzle,
+  signIn,
+  submitCorrectAnswer,
+  watchAdminPuzzles,
+  watchAdminRole,
+  watchAuth,
+  watchCompletions,
+  watchLeaderboard,
+  watchPuzzles,
+} from './lib/firebase-data'
+import { firebaseConfigured } from './lib/firebase'
+import { formatDate, formatElapsed, isValidPeriodKey, makeDemoPuzzles, normalizeAnswer, periodKey } from './lib/puzzle-utils'
+import { PERIOD_LABELS, PERIODS, type AdminPuzzle, type Completion, type LeaderboardEntry, type Period, type Profile, type Puzzle } from './types'
+
+const STORE_KEY = 'puzzel-demo-v1'
+type DemoState = { puzzles: AdminPuzzle[]; completions: Record<string, Completion> }
+type Tab = 'play' | 'leaderboard' | 'account' | 'admin'
+
+function makeInitialDemo(): DemoState {
+  const puzzles = makeDemoPuzzles().map((puzzle, index) => ({
+    ...puzzle,
+    answer: ['24', 'o', 'oak'][index],
+  }))
+  return { puzzles, completions: {} }
+}
+
+function readDemo(): DemoState {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(STORE_KEY) ?? 'null') as DemoState | null
+    if (parsed && Array.isArray(parsed.puzzles) && parsed.puzzles.length) return parsed
+  } catch {
+    // Start a clean local preview if demo storage is unavailable or malformed.
+  }
+  return makeInitialDemo()
+}
+
+function displayError(error: unknown): string {
+  if (error instanceof Error) {
+    if (error.message.includes('auth/email-already-in-use')) return 'That email already has an account. Try signing in instead.'
+    if (error.message.includes('auth/invalid-credential')) return 'Those sign-in details did not match an account.'
+    if (error.message.includes('PERMISSION_DENIED') || error.message.includes('permission_denied')) return 'That answer was not accepted, or your Firebase rules need to be published.'
+    return error.message
+  }
+  return 'Something went wrong. Please try again.'
+}
+
+function NavMark({ kind }: { kind: Tab }) {
+  const shapes: Record<Tab, string> = {
+    play: 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z',
+    leaderboard: 'M5 19V11h3v8z M10.5 19V5h3v14z M16 19v-9h3v9z',
+    account: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4.5 21a7.5 7.5 0 0 1 15 0z',
+    admin: 'M4 5h16v3H4z M4 10.5h10v3H4z M4 16h16v3H4z',
+  }
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d={shapes[kind]} /></svg>
+}
+
+function Logo() {
+  return <div className="brand"><span className="brand-mark"><i /><i /><i /><i /></span><span>puzzel<span className="brand-dot">.</span></span></div>
+}
+
+function App() {
+  const isDemo = !firebaseConfigured
+  const [demo, setDemo] = useState<DemoState>(() => readDemo())
+  const [user, setUser] = useState<User | null>(null)
+  const [profile, setProfile] = useState<Profile | null>(isDemo ? { username: 'guest', createdAt: Date.now() } : null)
+  const [isAdmin, setIsAdmin] = useState(false)
+  const [adminPuzzles, setAdminPuzzles] = useState<AdminPuzzle[]>(isDemo ? demo.puzzles : [])
+  const [puzzles, setPuzzles] = useState<Puzzle[]>(isDemo ? demo.puzzles : [])
+  const [completions, setCompletions] = useState<Array<{ period: Period; key: string; completion: Completion }>>([])
+  const [tab, setTab] = useState<Tab>('play')
+  const [activePeriod, setActivePeriod] = useState<Period>('daily')
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([])
+  const [answer, setAnswer] = useState('')
+  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [showAuth, setShowAuth] = useState(false)
+  const [authMode, setAuthMode] = useState<'signin' | 'register'>('signin')
+  const startedAt = useRef(performance.now())
+
+  useEffect(() => {
+    if (isDemo) {
+      localStorage.setItem(STORE_KEY, JSON.stringify(demo))
+      setPuzzles(demo.puzzles)
+      setAdminPuzzles(demo.puzzles)
+      return
+    }
+    return watchPuzzles(setPuzzles, (error) => setNotice(`Firebase setup needed: ${displayError(error)}`))
+  }, [demo, isDemo])
+
+  useEffect(() => {
+    if (isDemo) return
+    return watchAuth(setUser)
+  }, [isDemo])
+
+  useEffect(() => {
+    if (isDemo) {
+      setProfile({ username: 'guest', createdAt: Date.now() })
+      setIsAdmin(true)
+      setCompletions(Object.entries(demo.completions).map(([compound, completion]) => {
+        const [period, ...keyParts] = compound.split('/')
+        return { period: period as Period, key: keyParts.join('/'), completion }
+      }))
+      return
+    }
+    setProfile(null)
+    setIsAdmin(false)
+    setCompletions([])
+    if (!user) return
+    let active = true
+    readProfile(user.uid).then(async (value) => {
+      if (!active) return
+      if (value) setProfile(value)
+      else {
+        const base = (user.displayName || user.email?.split('@')[0] || 'player').replace(/[^a-zA-Z0-9_]/g, '').slice(0, 14) || 'player'
+        const fallback = `${base}_${user.uid.slice(0, 4)}`
+        const username = await claimUsername(user.uid, fallback)
+        if (active) setProfile({ username, createdAt: Date.now() })
+      }
+    }).catch((error) => setNotice(displayError(error)))
+    const stopRole = watchAdminRole(user.uid, setIsAdmin, (error) => setNotice(`Firebase admin lookup failed: ${displayError(error)}`))
+    const stopCompletions = watchCompletions(user.uid, (data) => {
+      const rows = Object.entries(data).flatMap(([period, periodRows]) =>
+        Object.entries(periodRows ?? {}).map(([key, completion]) => ({ period: period as Period, key, completion })),
+      )
+      setCompletions(rows)
+    }, (error) => setNotice(`Firebase progress lookup failed: ${displayError(error)}`))
+    return () => {
+      active = false
+      stopRole()
+      stopCompletions()
+    }
+  }, [demo.completions, isDemo, user])
+
+  useEffect(() => {
+    if (isDemo || !user || !isAdmin) return
+    return watchAdminPuzzles((rows) => setAdminPuzzles(rows), (error) => setNotice(`Admin records unavailable: ${displayError(error)}`))
+  }, [isAdmin, isDemo, user])
+
+  const currentKey = periodKey(activePeriod)
+  const currentPuzzle = useMemo(() => {
+    const items = puzzles.filter((puzzle) => puzzle.period === activePeriod && puzzle.published)
+    return items.find((puzzle) => puzzle.periodKey === currentKey) ?? items.sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null
+  }, [activePeriod, currentKey, puzzles])
+  const completion = currentPuzzle ? completions.find((row) => row.period === activePeriod && row.key === currentPuzzle.periodKey)?.completion : undefined
+  const completionCount = completions.length
+  const solvedPeriods = new Set(completions.map((row) => row.period)).size
+  const username = profile?.username || user?.displayName || user?.email?.split('@')[0] || (isDemo ? 'guest' : 'player')
+
+  useEffect(() => {
+    setAnswer('')
+    startedAt.current = performance.now()
+  }, [activePeriod, currentPuzzle?.periodKey])
+
+  useEffect(() => {
+    if (isDemo) {
+      const own = completions
+        .filter((item) => item.period === activePeriod && item.key === currentKey)
+        .map((item) => ({ uid: 'demo-guest', username: 'guest', ...item.completion }))
+      setLeaderboard(own.sort((a, b) => a.elapsedMs - b.elapsedMs))
+      return
+    }
+    if (!currentPuzzle) {
+      setLeaderboard([])
+      return
+    }
+    return watchLeaderboard(activePeriod, currentPuzzle.periodKey, setLeaderboard, (error) => setNotice(`Leaderboard unavailable: ${displayError(error)}`))
+  }, [activePeriod, currentKey, currentPuzzle?.periodKey, completions, isDemo, currentPuzzle])
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault()
+    if (!currentPuzzle || !answer.trim()) return
+    if (!isDemo && !user) {
+      setShowAuth(true)
+      setNotice('Create an account or sign in to save a solve.')
+      return
+    }
+    setBusy(true)
+    setNotice('')
+    const elapsedMs = Math.max(1000, Math.round(performance.now() - startedAt.current))
+    try {
+      if (isDemo) {
+        const stored = demo.puzzles.find((puzzle) => puzzle.period === activePeriod && puzzle.periodKey === currentPuzzle.periodKey)
+        if (!stored || normalizeAnswer(answer) !== normalizeAnswer(stored.answer)) {
+          setNotice('Not quite. Give it another look.')
+          setBusy(false)
+          return
+        }
+        const next = { ...demo, completions: { ...demo.completions, [`${activePeriod}/${currentPuzzle.periodKey}`]: { answer: normalizeAnswer(answer), elapsedMs, completedAt: Date.now() } } }
+        setDemo(next)
+        setNotice('Clean solve. You’re on the board.')
+      } else {
+        await submitCorrectAnswer(user!.uid, username, activePeriod, currentPuzzle.periodKey, answer, elapsedMs)
+        setNotice('Clean solve. Your result is on the board.')
+      }
+      setAnswer('')
+    } catch (error) {
+      setNotice(displayError(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleAuth(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (isDemo) {
+      setNotice('This is a local preview. Add your Firebase web app settings to enable real accounts and shared scores.')
+      return
+    }
+    const form = new FormData(event.currentTarget)
+    const email = String(form.get('email') || '').trim()
+    const password = String(form.get('password') || '')
+    const name = String(form.get('username') || '').trim()
+    setBusy(true)
+    setNotice('')
+    try {
+      if (authMode === 'register') await register(email, password, name)
+      else await signIn(email, password)
+      setShowAuth(false)
+      setNotice(authMode === 'register' ? 'Account created. Your first solve is waiting.' : 'You’re signed in. Welcome back.')
+    } catch (error) {
+      setNotice(displayError(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleSavePuzzle(puzzle: AdminPuzzle) {
+    if (isDemo) {
+      const nextPuzzles = [...demo.puzzles.filter((item) => !(item.period === puzzle.period && item.periodKey === puzzle.periodKey)), puzzle]
+      setDemo({ ...demo, puzzles: nextPuzzles })
+      setNotice(puzzle.published ? 'Puzzle published in this browser’s demo data.' : 'Draft saved in this browser’s demo data.')
+    } else if (user) {
+      try {
+        await saveAdminPuzzle(puzzle, user.uid)
+        setNotice(puzzle.published ? 'Puzzle published.' : 'Draft saved.')
+      } catch (error) {
+        setNotice(displayError(error))
+        throw error
+      }
+    }
+  }
+
+  async function signOutUser() {
+    await logOut()
+    setTab('play')
+    setNotice('Signed out.')
+  }
+
+  const navItems: Array<{ key: Tab; label: string }> = [
+    { key: 'play', label: 'Play' },
+    { key: 'leaderboard', label: 'Leaderboards' },
+    { key: 'account', label: 'My stats' },
+    ...(isAdmin ? [{ key: 'admin' as const, label: 'Admin' }] : []),
+  ]
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <Logo />
+        <div className="side-caption">YOUR DAILY BRAIN BREAK</div>
+        <nav className="main-nav" aria-label="Main navigation">
+          {navItems.map((item) => <button key={item.key} className={`nav-item ${tab === item.key ? 'active' : ''}`} onClick={() => setTab(item.key)}>
+            <NavMark kind={item.key} /><span>{item.label}</span>{item.key === 'admin' && <b className="admin-tag">{isDemo ? 'DEMO' : 'LIVE'}</b>}
+          </button>)}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="weekly-goal"><div className="goal-top"><span>YOUR MOMENTUM</span><span>{completionCount}/7</span></div><div className="goal-track"><span style={{ width: `${Math.min(100, completionCount / 7 * 100)}%` }} /></div><p>Every solve sharpens the streak.</p></div>
+          <button className="profile-mini" onClick={() => setTab('account')}><span className="avatar">{username.slice(0, 1).toUpperCase()}</span><span className="profile-mini-copy"><b>{username}</b><small>{isDemo ? 'Preview player' : user?.email || 'Player'}</small></span><span className="profile-dots">•••</span></button>
+        </div>
+      </aside>
+
+      <main className="main-area">
+        <header className="topbar"><div className="mobile-brand"><Logo /></div><div className="topbar-left"><span className="today-dot" /> <span>{isDemo ? 'LOCAL PREVIEW' : user ? 'ACCOUNT SYNCED' : 'PUZZLE CLUB'}</span></div><div className="topbar-actions">{isDemo && <span className="demo-pill">DEMO MODE</span>}{!isDemo && !user ? <button className="button button-dark button-small" onClick={() => { setAuthMode('signin'); setShowAuth(true) }}>Sign in <span>↗</span></button> : !isDemo && user ? <button className="button button-quiet button-small" onClick={signOutUser}>Sign out</button> : <button className="button button-quiet button-small" onClick={() => setShowAuth(true)}>Connect Firebase</button>}<button className="avatar top-avatar" aria-label="Open account" onClick={() => setTab('account')}>{username.slice(0, 1).toUpperCase()}</button></div></header>
+
+        <div className="page-content">
+          {tab === 'play' && <>
+            <section className="page-heading"><div><div className="eyebrow">{formatDate()} <span className="eyebrow-separator">/</span> PICK YOUR PACE</div><h1>A little puzzle.<br /><em>A sharper day.</em></h1><p className="heading-copy">Small challenge, big brain energy. Choose your cadence and get into it.</p></div><div className="heading-number"><span>PUZZEL NO.</span><strong>{String(completionCount + 1).padStart(2, '0')}</strong><i /></div></section>
+            <section className="period-switch" aria-label="Puzzle cadence">{PERIODS.map((period, index) => <button key={period} className={`period-option ${activePeriod === period ? 'selected' : ''}`} onClick={() => setActivePeriod(period)}><span className="period-num">0{index + 1}</span><span>{PERIOD_LABELS[period]}</span><span className="period-key">{periodKey(period)}</span></button>)}</section>
+            {currentPuzzle ? <section className="play-layout">
+              <article className="puzzle-panel"><div className="puzzle-topline"><span className="puzzle-category"><i /> {activePeriod.toUpperCase()} PUZZLE</span><span className="puzzle-id">#{currentPuzzle.periodKey}</span></div><div className="puzzle-content"><div className="puzzle-number">01<span> / 01</span></div><h2>{currentPuzzle.title}</h2><div className="quiz-html" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(currentPuzzle.html, { USE_PROFILES: { html: true } }) }} />
+                {completion ? <div className="solved-banner"><span className="solved-check">✓</span><div><b>Solved. Nice work.</b><small>Your time: {formatElapsed(completion.elapsedMs)} · {isDemo ? 'saved on this device' : 'saved to your account'}</small></div><span className="solved-stamp">ON THE BOARD</span></div> : <form className="answer-form" onSubmit={handleSubmit}><label htmlFor="answer">YOUR ANSWER <span>TYPE IT, THEN HIT ENTER</span></label><div className="answer-field"><input id="answer" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="What’s your answer?" autoComplete="off" /><button className="button button-lime" type="submit" disabled={busy || !answer.trim()}>{busy ? 'Checking…' : 'Submit answer'} <b>↗</b></button></div>{!isDemo && !user && <p className="inline-hint">Sign in to save your solve and appear on the leaderboard.</p>}</form>}</div><div className="puzzle-footer"><span>NO HINTS. NO PRESSURE.</span><span>JUST YOU & THE PATTERN <b>↗</b></span></div></article>
+              <aside className="play-aside"><div className="aside-card aside-score"><div className="aside-card-head"><span>THIS PUZZLE’S BOARD</span><button onClick={() => setTab('leaderboard')}>FULL BOARD ↗</button></div>{leaderboard.length ? <div className="mini-board">{leaderboard.slice(0, 3).map((entry, index) => <div className="mini-row" key={entry.uid}><span className={`rank rank-${index + 1}`}>{String(index + 1).padStart(2, '0')}</span><span className="mini-player"><b>{entry.username}</b><small>{index === 0 ? 'QUICK THINKER' : 'PUZZLE PLAYER'}</small></span><strong>{formatElapsed(entry.elapsedMs)}</strong></div>)}</div> : <div className="empty-board"><div className="empty-mark">↗</div><b>First solve takes the top spot.</b><span>Make your move and claim it.</span></div>}<button className="text-link" onClick={() => setTab('leaderboard')}>SEE ALL SCORES <span>→</span></button></div><div className="aside-card aside-note"><span className="note-stamp">THE PUZZEL RULE</span><p>“A good puzzle doesn’t ask for more time. Just a different angle.”</p><div className="note-footer"><span>PUZZEL CLUB</span><span>EST. TODAY</span></div></div><div className="stats-strip"><div><span>PUZZLES DONE</span><b>{String(completionCount).padStart(2, '0')}</b></div><div><span>MODES TRIED</span><b>{String(solvedPeriods).padStart(2, '0')}<i> / 03</i></b></div></div></aside>
+            </section> : <div className="empty-puzzle"><div className="empty-puzzle-mark">✳</div><div><h2>No {PERIOD_LABELS[activePeriod].toLowerCase()} puzzle just yet.</h2><p>Check back soon. The next challenge is being set.</p>{isAdmin && <button className="button button-dark" onClick={() => setTab('admin')}>Create this puzzle ↗</button>}</div></div>}
+          </>}
+
+          {tab === 'leaderboard' && <section className="subpage"><div className="eyebrow">THE PEOPLE WHO GOT THERE FIRST</div><h1>Scoreboard<span className="brand-dot">.</span></h1><p className="heading-copy">Three clocks. Three ways to climb.</p><div className="period-switch board-switch">{PERIODS.map((period, index) => <button key={period} className={`period-option ${activePeriod === period ? 'selected' : ''}`} onClick={() => setActivePeriod(period)}><span className="period-num">0{index + 1}</span><span>{PERIOD_LABELS[period]}</span><span className="period-key">{periodKey(period)}</span></button>)}</div><div className="board-panel"><div className="board-title"><span>{activePeriod.toUpperCase()} / {currentPuzzle?.periodKey || currentKey}</span><b>{leaderboard.length} {leaderboard.length === 1 ? 'SOLVE' : 'SOLVES'}</b></div><div className="board-header"><span>RANK</span><span>PLAYER</span><span>TIME</span></div>{leaderboard.length ? leaderboard.map((entry, index) => <div className={`board-row ${entry.uid === user?.uid || (isDemo && entry.uid === 'demo-guest') ? 'mine' : ''}`} key={entry.uid}><span className={`board-rank rank-${index + 1}`}>{String(index + 1).padStart(2, '0')}</span><span className="board-person"><i>{entry.username.slice(0, 1).toUpperCase()}</i><b>{entry.username}{entry.uid === user?.uid || (isDemo && entry.uid === 'demo-guest') ? <small>YOU</small> : null}</b></span><strong>{formatElapsed(entry.elapsedMs)}</strong></div>) : <div className="board-empty"><span>↗</span><b>It’s a clean slate.</b><p>Solve the puzzle to set the first time.</p><button className="button button-lime" onClick={() => setTab('play')}>Back to the puzzle ↗</button></div>}<div className="board-footnote">TIMES ARE SHOWN IN MINUTES : SECONDS <span>KEEP IT FUN. PLAY FAIR.</span></div></div></section>}
+
+          {tab === 'account' && <section className="subpage account-page"><div className="eyebrow">YOUR PERSONAL PUZZLE LOG</div><h1>Your stats<span className="brand-dot">.</span></h1><p className="heading-copy">Every finished puzzle is a small win worth keeping.</p><div className="account-hero"><div className="account-avatar">{username.slice(0, 1).toUpperCase()}</div><div><span className="account-label">PLAYER PROFILE</span><h2>{username}</h2><p>{isDemo ? 'Local preview account · this browser only' : user?.email}</p></div><div className="account-hero-score"><span>COMPLETED</span><b>{String(completionCount).padStart(2, '0')}</b></div></div><div className="stats-grid"><div className="stat-card"><span>TOTAL SOLVES</span><b>{completionCount}</b><small>Across all puzzle modes</small></div><div className="stat-card"><span>MODES EXPLORED</span><b>{solvedPeriods}<i> / 3</i></b><small>Daily, weekly, monthly</small></div><div className="stat-card"><span>BEST RECENT TIME</span><b>{completions.length ? formatElapsed(Math.min(...completions.map((row) => row.completion.elapsedMs))) : '—'}</b><small>Your quickest recorded solve</small></div></div><div className="history-panel"><div className="history-head"><span>COMPLETION HISTORY</span><b>{completionCount} RECORDS</b></div>{completions.length ? [...completions].sort((a, b) => b.completion.completedAt - a.completion.completedAt).map((row) => <div className="history-row" key={`${row.period}/${row.key}`}><span className="history-check">✓</span><span><b>{PERIOD_LABELS[row.period]} puzzle</b><small>{row.key}</small></span><strong>{formatElapsed(row.completion.elapsedMs)}</strong></div>) : <div className="history-empty"><span>NO SOLVES YET</span><p>Your first completion will show up here.</p><button className="button button-dark" onClick={() => setTab('play')}>Find a puzzle ↗</button></div>}</div>{!isDemo && user && <button className="button button-quiet account-signout" onClick={signOutUser}>Sign out of Puzzel</button>}</section>}
+
+          {tab === 'admin' && <div className="admin-summary" aria-label="Puzzle publishing overview"><div><span>PUZZLES MANAGED</span><b>{adminPuzzles.length}</b></div><div><span>PUBLISHED</span><b>{adminPuzzles.filter((puzzle) => puzzle.published).length}</b></div><div><span>DRAFTS</span><b>{adminPuzzles.filter((puzzle) => !puzzle.published).length}</b></div><div><span>CADENCES COVERED</span><b>{new Set(adminPuzzles.map((puzzle) => puzzle.period)).size}<i> / 03</i></b></div></div>}
+          {tab === 'admin' && <AdminPanel puzzles={adminPuzzles} onSave={handleSavePuzzle} onNotice={setNotice} isDemo={isDemo} user={user} />}
+        </div>
+        <footer className="main-footer"><span>PUZZEL <i>©</i> 2026</span><span>ONE PUZZLE. ONE CLEAN SOLVE.</span><span>{isDemo ? 'LOCAL DEMO' : 'FIREBASE CONNECTED'}</span></footer>
+      </main>
+
+      {notice && <div className="toast" role="status"><span className="toast-dot" />{notice}<button aria-label="Dismiss message" onClick={() => setNotice('')}>×</button></div>}
+      {showAuth && <div className="modal-backdrop" onClick={() => setShowAuth(false)}><div className="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title" onClick={(event) => event.stopPropagation()}><button className="modal-close" onClick={() => setShowAuth(false)} aria-label="Close">×</button><Logo /><span className="eyebrow">{isDemo ? 'LOCAL PREVIEW' : 'YOUR PUZZEL ACCOUNT'}</span><h2 id="auth-title">{authMode === 'signin' ? 'Pick up where you left off.' : 'Make room for a new ritual.'}</h2><p>{isDemo ? 'Firebase is not connected yet. Preview the app locally, then add your Firebase settings to enable synced accounts.' : 'Your solves, your stats, your place on the board.'}</p><form onSubmit={handleAuth}>{authMode === 'register' && <label>USERNAME<input name="username" required minLength={3} maxLength={20} pattern="[A-Za-z0-9_]+" placeholder="e.g. patternpro" /></label>}<label>EMAIL<input name="email" type="email" required placeholder="you@example.com" /></label><label>PASSWORD<input name="password" type="password" required minLength={6} placeholder="At least 6 characters" /></label><button className="button button-lime auth-submit" disabled={busy}>{busy ? 'One moment…' : authMode === 'signin' ? 'Sign in ↗' : 'Create account ↗'}</button></form><button className="auth-switch" onClick={() => setAuthMode(authMode === 'signin' ? 'register' : 'signin')}>{authMode === 'signin' ? 'New here? Create an account' : 'Already have an account? Sign in'}</button>{isDemo && <div className="demo-only-note">No password is stored in this preview.</div>}</div></div>}
+    </div>
+  )
+}
+
+function AdminPanel({ puzzles, onSave, onNotice, isDemo, user }: { puzzles: AdminPuzzle[]; onSave: (puzzle: AdminPuzzle) => Promise<void>; onNotice: (message: string) => void; isDemo: boolean; user: User | null }) {
+  const initialForm = (): AdminPuzzle => ({
+    id: periodKey('daily'), period: 'daily', periodKey: periodKey('daily'), title: '', html: '<p class="prompt-kicker">YOUR CATEGORY</p><h2>Write the puzzle prompt.</h2><p>Add the question text that players will see.</p>', answer: '', published: false, updatedAt: Date.now(),
+  })
+  const [form, setForm] = useState<AdminPuzzle>(initialForm)
+  const [saving, setSaving] = useState(false)
+  const [selectedId, setSelectedId] = useState('')
+  const active = puzzles.find((puzzle) => puzzle.period === form.period && puzzle.periodKey === form.periodKey)
+
+  function changePeriod(period: Period) {
+    setForm({ ...form, period, periodKey: periodKey(period), id: periodKey(period) })
+  }
+
+  function loadPuzzle(puzzle: AdminPuzzle) {
+    setForm({ ...puzzle })
+    setSelectedId(`${puzzle.period}/${puzzle.periodKey}`)
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    if (!form.title.trim() || !form.answer.trim() || !form.periodKey.trim()) {
+      onNotice('Add a title, a period key, and an answer before saving.')
+      return
+    }
+    if (!isValidPeriodKey(form.period, form.periodKey)) {
+      onNotice(`Use a ${form.period === 'daily' ? 'YYYY-MM-DD' : form.period === 'weekly' ? 'YYYY-Www' : 'YYYY-MM'} period key.`)
+      return
+    }
+    setSaving(true)
+    try {
+      await onSave({ ...form, id: form.periodKey, title: form.title.trim(), answer: normalizeAnswer(form.answer) })
+      setSelectedId(`${form.period}/${form.periodKey}`)
+    } catch {
+      // Parent presents the Firebase error.
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (!isDemo && !user) return <section className="subpage admin-lock"><div className="lock-icon">⌑</div><div className="eyebrow">ADMINISTRATION LOCKED</div><h1>Sign in first<span className="brand-dot">.</span></h1><p>Sign in with an account that has been granted admin access in Firebase.</p></section>
+  return <section className="subpage admin-page"><div className="eyebrow">PUZZEL CONTROL ROOM <span className="admin-live-badge">{isDemo ? 'DEMO ONLY' : 'ADMIN'}</span></div><h1>Admin desk<span className="brand-dot">.</span></h1><p className="heading-copy">Write the question. Set the answer. Put it out into the world.</p>{isDemo && <div className="admin-demo-warning"><b>Local preview admin</b><span>These drafts and publishes are saved only in this browser. Connect Firebase and grant your account admin access to publish for everyone.</span></div>}<div className="admin-layout"><form className="admin-editor" onSubmit={submit}><div className="editor-head"><span>{selectedId ? 'EDIT PUZZLE' : 'NEW PUZZLE'}</span><button type="button" className="clear-editor" onClick={() => { setForm(initialForm()); setSelectedId('') }}>+ START FRESH</button></div><label>PUZZLE TITLE<input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} placeholder="Give this puzzle a name" /></label><div className="form-row"><label>CADENCE<select value={form.period} onChange={(event) => changePeriod(event.target.value as Period)}>{PERIODS.map((period) => <option value={period} key={period}>{PERIOD_LABELS[period]}</option>)}</select></label><label>PERIOD KEY<input value={form.periodKey} onChange={(event) => setForm({ ...form, periodKey: event.target.value, id: event.target.value })} placeholder="YYYY-MM-DD" /></label></div><label>QUESTION HTML <span className="label-note">SCRIPTS AND EMBEDDED FRAMES ARE REMOVED</span><textarea className="code-editor" value={form.html} onChange={(event) => setForm({ ...form, html: event.target.value })} rows={9} spellCheck={false} /></label><div className="html-preview"><div className="preview-head"><span>PLAYER PREVIEW</span><span>SAFE HTML</span></div><div className="quiz-html" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(form.html, { USE_PROFILES: { html: true } }) }} /></div><label>ANSWER KEY <span className="label-note">ONLY STORED IN THE PROTECTED ANSWERS PATH</span><input value={form.answer} onChange={(event) => setForm({ ...form, answer: event.target.value })} placeholder="The accepted answer" /></label><label className="publish-toggle"><input type="checkbox" checked={form.published} onChange={(event) => setForm({ ...form, published: event.target.checked })} /><span><b>Publish this puzzle</b><small>Published questions are visible to players. The answer remains protected.</small></span><i /></label><div className="editor-actions"><button className="button button-dark" disabled={saving}>{saving ? 'Saving…' : form.published ? 'Save & publish ↗' : 'Save as draft ↗'}</button><span>LAST SAVED {active ? new Date(active.updatedAt).toLocaleDateString() : 'NOT YET'}</span></div></form><aside className="admin-list"><div className="list-head"><span>PUZZLES</span><b>{puzzles.length}</b></div>{puzzles.length ? [...puzzles].sort((a, b) => b.updatedAt - a.updatedAt).map((puzzle) => <button key={`${puzzle.period}/${puzzle.periodKey}`} className={`admin-list-item ${selectedId === `${puzzle.period}/${puzzle.periodKey}` ? 'chosen' : ''}`} onClick={() => loadPuzzle(puzzle)}><span className="list-period">{puzzle.period.toUpperCase()} <i className={puzzle.published ? 'published-dot' : ''} /></span><b>{puzzle.title || 'Untitled puzzle'}</b><small>{puzzle.periodKey} · {puzzle.published ? 'PUBLISHED' : 'DRAFT'}</small></button>) : <div className="admin-list-empty">Your first puzzle is one good question away.</div>}<div className="admin-list-hint"><b>REMEMBER</b><p>Answer keys are not part of the public puzzle record. Firebase rules check the answer securely when a solve is submitted.</p></div></aside></div></section>
+}
+
+export default App

@@ -1,0 +1,159 @@
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signOut,
+  updateProfile,
+  type User,
+} from 'firebase/auth'
+import {
+  get,
+  onValue,
+  ref,
+  runTransaction,
+  serverTimestamp,
+  set,
+  update,
+  type DataSnapshot,
+} from 'firebase/database'
+import { auth, database } from './firebase'
+import { isValidPeriodKey, normalizeAnswer } from './puzzle-utils'
+import type { AdminPuzzle, Completion, LeaderboardEntry, Period, Profile, Puzzle } from '../types'
+
+function requireDb() {
+  if (!database) throw new Error('Firebase is not configured yet.')
+  return database
+}
+
+function requireAuth() {
+  if (!auth) throw new Error('Firebase is not configured yet.')
+  return auth
+}
+
+function asRecord<T>(snapshot: DataSnapshot): Record<string, T> {
+  return (snapshot.val() ?? {}) as Record<string, T>
+}
+
+export function watchAuth(callback: (user: User | null) => void) {
+  return auth ? onAuthStateChanged(auth, callback) : () => undefined
+}
+
+export async function signIn(email: string, password: string) {
+  return signInWithEmailAndPassword(requireAuth(), email, password)
+}
+
+export async function register(email: string, password: string, username: string) {
+  const credential = await createUserWithEmailAndPassword(requireAuth(), email, password)
+  try {
+    await claimUsername(credential.user.uid, username)
+    await updateProfile(credential.user, { displayName: username.trim() })
+  } catch (error) {
+    await signOut(requireAuth())
+    throw error
+  }
+  return credential
+}
+
+export async function logOut() {
+  if (auth) await signOut(auth)
+}
+
+export async function claimUsername(uid: string, username: string) {
+  const db = requireDb()
+  const clean = username.trim().replace(/^@/, '')
+  const key = clean.toLocaleLowerCase()
+  if (!/^[a-zA-Z0-9_]{3,20}$/.test(clean)) throw new Error('Use 3–20 letters, numbers, or underscores for your username.')
+  const reservation = await runTransaction(ref(db, `usernames/${key}`), (current) => {
+    if (current && current !== uid) return
+    return uid
+  })
+  if (!reservation.committed) throw new Error('That username is already taken.')
+  const oldProfile = (await get(ref(db, `profiles/${uid}`))).val() as Profile | null
+  if (oldProfile?.username && oldProfile.username.toLowerCase() !== key) {
+    await set(ref(db, `usernames/${oldProfile.username.toLowerCase()}`), null)
+  }
+  await set(ref(db, `profiles/${uid}`), { username: key, createdAt: oldProfile?.createdAt ?? Date.now() })
+  return key
+}
+
+export async function readProfile(uid: string): Promise<Profile | null> {
+  return (await get(ref(requireDb(), `profiles/${uid}`))).val() as Profile | null
+}
+
+export function watchAdminRole(uid: string, callback: (allowed: boolean) => void, onError?: (error: Error) => void) {
+  return onValue(ref(requireDb(), `admins/${uid}`), (snapshot) => callback(snapshot.val() === true), onError)
+}
+
+export function watchPuzzles(callback: (puzzles: Puzzle[]) => void, onError?: (error: Error) => void) {
+  return onValue(ref(requireDb(), 'puzzles'), (snapshot) => {
+    const grouped = asRecord<Record<string, Omit<Puzzle, 'id' | 'period'>>>(snapshot)
+    const puzzles = Object.entries(grouped).flatMap(([period, values]) =>
+      Object.entries(values ?? {}).map(([key, value]) => ({
+        ...value,
+        id: key,
+        period: period as Period,
+        periodKey: value.periodKey || key,
+      })),
+    )
+    callback(puzzles.filter((puzzle) => puzzle.published))
+  }, onError)
+}
+
+export function watchAdminPuzzles(callback: (puzzles: AdminPuzzle[]) => void, onError?: (error: Error) => void) {
+  return onValue(ref(requireDb(), 'adminPuzzles'), (snapshot) => {
+    const grouped = asRecord<Record<string, Omit<AdminPuzzle, 'id' | 'period'>>>(snapshot)
+    callback(Object.entries(grouped).flatMap(([period, values]) =>
+      Object.entries(values ?? {}).map(([key, value]) => ({ ...value, id: key, period: period as Period, periodKey: value.periodKey || key })),
+    ))
+  }, onError)
+}
+
+export function watchCompletions(uid: string, callback: (items: Record<string, Record<string, Completion>>) => void, onError?: (error: Error) => void) {
+  return onValue(ref(requireDb(), `submissions/${uid}`), (snapshot) => callback((snapshot.val() ?? {}) as Record<string, Record<string, Completion>>), onError)
+}
+
+export function watchLeaderboard(period: Period, key: string, callback: (items: LeaderboardEntry[]) => void, onError?: (error: Error) => void) {
+  return onValue(ref(requireDb(), `leaderboards/${period}/${key}`), (snapshot) => {
+    const data = asRecord<Omit<LeaderboardEntry, 'uid'>>(snapshot)
+    callback(Object.entries(data).map(([uid, value]) => ({ ...value, uid })).sort((a, b) => a.elapsedMs - b.elapsedMs))
+  }, onError)
+}
+
+export async function saveAdminPuzzle(puzzle: AdminPuzzle, uid: string) {
+  const db = requireDb()
+  const key = puzzle.periodKey.trim()
+  if (!isValidPeriodKey(puzzle.period, key)) throw new Error(`Use a valid ${puzzle.period} period key.`)
+  const cleanPuzzle: AdminPuzzle = { ...puzzle, periodKey: key, id: key, updatedAt: Date.now(), createdBy: uid }
+  const { answer, ...publicPuzzle } = cleanPuzzle
+  const changes: Record<string, unknown> = {
+    [`adminPuzzles/${puzzle.period}/${key}`]: cleanPuzzle,
+    [`answers/${puzzle.period}/${key}`]: normalizeAnswer(answer),
+    [`puzzles/${puzzle.period}/${key}`]: puzzle.published ? publicPuzzle : null,
+  }
+  await update(ref(db), changes)
+}
+
+export async function submitCorrectAnswer(
+  uid: string,
+  username: string,
+  period: Period,
+  key: string,
+  answer: string,
+  elapsedMs: number,
+) {
+  const db = requireDb()
+  const safeElapsed = Math.max(0, Math.min(Math.round(elapsedMs), 604_800_000))
+  const submissionPath = `submissions/${uid}/${period}/${key}`
+  await set(ref(db, submissionPath), {
+    answer: normalizeAnswer(answer),
+    elapsedMs: safeElapsed,
+    completedAt: serverTimestamp(),
+  })
+  const saved = (await get(ref(db, submissionPath))).val() as Completion
+  await set(ref(db, `leaderboards/${period}/${key}/${uid}`), {
+    username,
+    elapsedMs: saved.elapsedMs,
+    completedAt: saved.completedAt,
+  })
+  return saved
+}
