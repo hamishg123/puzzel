@@ -33,7 +33,7 @@ export function isValidPeriodKey(period: Period, key: string): boolean {
 }
 
 export function normalizeAnswer(answer: string): string {
-  return answer.normalize('NFKC').trim().toLocaleLowerCase().replace(/\s+/g, ' ')
+  return answer.normalize('NFKC').trim().toLocaleLowerCase().replace(/\s+/g, '')
 }
 
 export function formatElapsed(milliseconds: number): string {

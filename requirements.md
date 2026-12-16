@@ -6,6 +6,7 @@ A static, browser-delivered puzzle app backed directly by the owner's Firebase A
 ## User experience
 - Players can create an account, sign in, and sign out with Firebase email/password authentication.
 - The app presents daily, weekly, and monthly puzzles, supports answer submission, and records completed puzzles.
+- Answer matching is case-insensitive and ignores all whitespace, consistently across classic puzzles and campaign levels.
 - Each period has its own leaderboard showing username and completion time, and each account has completion statistics/history.
 - The admin panel supports creating and editing puzzle content as HTML, setting its answer, selecting a daily/weekly/monthly period key, and publishing or unpublishing it.
 - Campaign mode has separate Easy, Medium, and Hard paths. Admins can add and publish ordered levels for each path; players must complete the previous level before the next level can be submitted.

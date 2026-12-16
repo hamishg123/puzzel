@@ -23,8 +23,10 @@ describe('UTC puzzle period keys', () => {
 })
 
 describe('puzzle answer and time helpers', () => {
-  it('normalizes spacing and case while preserving answer words', () => {
-    expect(normalizeAnswer('  The   Answer  ')).toBe('the answer')
+  it('ignores capitalization and all whitespace when matching answers', () => {
+    const expected = normalizeAnswer('The Hidden Word')
+    expect(normalizeAnswer('thehiddenword')).toBe(expected)
+    expect(normalizeAnswer('  THE   HIDDEN\tWORD  ')).toBe(expected)
   })
 
   it('formats elapsed time for rankings', () => {
