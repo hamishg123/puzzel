@@ -17,7 +17,9 @@ Create an account through Puzzel, then find its Firebase Authentication UID in t
 ## Data and puzzle publishing
 
 Period keys use UTC: a daily key is `YYYY-MM-DD`, a weekly key is ISO `YYYY-Www`, and a monthly key is `YYYY-MM`. Admin drafts and answer keys are written to protected `/adminPuzzles/{period}/{periodKey}` and `/answers/{period}/{periodKey}`. Published player-facing HTML and metadata are written separately to `/puzzles/{period}/{periodKey}`. A player completion is held privately at `/submissions/{uid}/{period}/{periodKey}`; a corresponding public leaderboard entry contains only username, elapsed time, and completion timestamp. Public profiles display the username, join date, and counts by puzzle cadence and campaign difficulty. `/publicCompletions/{uid}` stores only boolean solve markers, with rules that permit a marker only when its matching private completion exists.
-Usernames, profile creation dates, public leaderboard names/times, and public completion-marker paths are readable by all visitors. Email addresses and full private completion records remain private; marker records store booleans only and are allowed only when a matching private completion exists.
+Usernames, profile creation dates, public leaderboard names/times, and public completion-marker paths are readable by all visitors. Email addresses and full private completion records remain private; marker records store booleans only and are allowed only when a matching private completion exists. Username claims reserve a lowercase key for case-insensitive uniqueness and an exact-case alias so the supplied profile rule can validate the capitalization players chose.
+
+If a private solve was saved but its public leaderboard row could not be written, the app retries publication from the saved completion when the account loads again. A denied or unavailable leaderboard write does not undo a successfully saved solve, and the app reports that the time is not yet on the board.
 
 ## Campaign mode
 

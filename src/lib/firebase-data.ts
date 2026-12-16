@@ -1,5 +1,6 @@
 import {
   createUserWithEmailAndPassword,
+  deleteUser,
   onAuthStateChanged,
   signInWithEmailAndPassword,
   signOut,
@@ -21,6 +22,31 @@ import { campaignPreviousId, campaignPuzzleId } from './campaign-utils'
 import { isValidPeriodKey, normalizeAnswer } from './puzzle-utils'
 import { summarizePublicCompletions } from './player-stats'
 import type { AdminCampaignPuzzle, AdminPuzzle, CampaignCompletion, CampaignDifficulty, CampaignLeaderboardEntry, CampaignPuzzle, Completion, LeaderboardEntry, Period, Profile, PublicCompletionIndex, PublicPlayerProfile, Puzzle } from '../types'
+
+export class IncorrectAnswerError extends Error {
+  readonly code = 'puzzel/incorrect-answer'
+
+  constructor() {
+    super('You got the answer wrong.')
+    this.name = 'IncorrectAnswerError'
+  }
+}
+
+export class SignupAccountRecoveryError extends Error {
+  readonly code = 'puzzel/signup-account-recovery'
+
+  constructor() {
+    super('Your account was created, but profile setup could not be completed. Sign in with the same email and password to continue.')
+    this.name = 'SignupAccountRecoveryError'
+  }
+}
+
+function isPermissionDenied(error: unknown) {
+  if (!error || typeof error !== 'object') return false
+  const code = 'code' in error ? String(error.code).toLowerCase() : ''
+  const message = error instanceof Error ? error.message.toLowerCase() : ''
+  return code.includes('permission_denied') || message.includes('permission_denied')
+}
 
 function requireDb() {
   if (!database) throw new Error('Firebase is not configured yet.')
@@ -48,9 +74,14 @@ export async function register(email: string, password: string, username: string
   const credential = await createUserWithEmailAndPassword(requireAuth(), email, password)
   try {
     const claimedUsername = await claimUsername(credential.user.uid, username)
-    await updateProfile(credential.user, { displayName: claimedUsername })
+    await updateProfile(credential.user, { displayName: claimedUsername }).catch(() => undefined)
   } catch (error) {
-    await signOut(requireAuth())
+    try {
+      await deleteUser(credential.user)
+    } catch {
+      await signOut(requireAuth()).catch(() => undefined)
+      throw new SignupAccountRecoveryError()
+    }
     throw error
   }
   return credential
@@ -65,16 +96,39 @@ export async function claimUsername(uid: string, username: string) {
   const clean = username.trim().replace(/^@/, '')
   const key = clean.toLowerCase()
   if (!/^[a-zA-Z0-9_]{3,20}$/.test(clean)) throw new Error('Use 3–20 letters, numbers, or underscores for your username.')
-  const reservation = await runTransaction(ref(db, `usernames/${key}`), (current) => {
-    if (current && current !== uid) return
-    return uid
-  })
-  if (!reservation.committed) throw new Error('That username is already taken.')
   const oldProfile = (await get(ref(db, `profiles/${uid}`))).val() as Profile | null
-  if (oldProfile?.username && oldProfile.username.toLowerCase() !== key) {
-    await set(ref(db, `usernames/${oldProfile.username.toLowerCase()}`), null)
+  const nextKeys = [...new Set([key, clean])]
+  const oldKeys = new Set(oldProfile?.username ? [oldProfile.username.toLowerCase(), oldProfile.username] : [])
+  const newlyReserved: string[] = []
+
+  try {
+    for (const usernameKey of nextKeys) {
+      const reservation = await runTransaction(ref(db, `usernames/${usernameKey}`), (current) => {
+        if (current && current !== uid) return
+        return uid
+      })
+      if (!reservation.committed) throw new Error('That username is already taken.')
+      if (!oldKeys.has(usernameKey)) newlyReserved.push(usernameKey)
+    }
+    await set(ref(db, `profiles/${uid}`), { username: clean, createdAt: oldProfile?.createdAt ?? Date.now() })
+  } catch (error) {
+    await Promise.all(newlyReserved.map(async (usernameKey) => {
+      try {
+        await runTransaction(ref(db, `usernames/${usernameKey}`), (current) => current === uid ? null : undefined)
+      } catch {
+        // Cleanup is best-effort; never hide the profile setup error.
+      }
+    }))
+    throw error
   }
-  await set(ref(db, `profiles/${uid}`), { username: clean, createdAt: oldProfile?.createdAt ?? Date.now() })
+
+  await Promise.all([...oldKeys].filter((usernameKey) => !nextKeys.includes(usernameKey)).map(async (usernameKey) => {
+    try {
+      await runTransaction(ref(db, `usernames/${usernameKey}`), (current) => current === uid ? null : undefined)
+    } catch {
+      // A stale alias is harmless; do not turn a successful profile update into a failure.
+    }
+  }))
   return clean
 }
 
@@ -176,6 +230,49 @@ export async function publishClassicCompletionMarkers(uid: string, completions: 
   if (Object.keys(changes).length) await update(ref(requireDb()), changes)
 }
 
+async function publishClassicLeaderboardEntry(
+  db: NonNullable<typeof database>,
+  uid: string,
+  username: string,
+  period: Period,
+  key: string,
+  completion: Completion,
+) {
+  const path = `leaderboards/${period}/${key}/${uid}`
+  if ((await get(ref(db, path))).val()) return
+  try {
+    await set(ref(db, path), {
+      username,
+      elapsedMs: completion.elapsedMs,
+      completedAt: completion.completedAt,
+    })
+  } catch (error) {
+    try {
+      if ((await get(ref(db, path))).val()) return
+    } catch {
+      // Preserve the original write failure if the follow-up check also fails.
+    }
+    throw error
+  }
+}
+
+export async function publishClassicLeaderboardEntries(
+  uid: string,
+  username: string,
+  completions: Record<string, Record<string, Completion>>,
+) {
+  const db = requireDb()
+  const entries = Object.entries(completions).flatMap(([period, rows]) =>
+    ['daily', 'weekly', 'monthly'].includes(period)
+      ? Object.entries(rows ?? {}).map(([key, completion]) => ({ period: period as Period, key, completion }))
+      : [],
+  )
+  const results = await Promise.allSettled(entries.map(({ period, key, completion }) =>
+    publishClassicLeaderboardEntry(db, uid, username, period, key, completion),
+  ))
+  return { failed: results.filter((result) => result.status === 'rejected').length }
+}
+
 export async function publishCampaignCompletionMarkers(
   uid: string,
   username: string,
@@ -195,14 +292,35 @@ export async function publishCampaignCompletionMarkers(
       }
     }
   }
-  if (Object.keys(changes).length) await update(ref(db), changes)
-  await Promise.all(leaderboardRows.map(async ({ path, entry }) => {
+  let markerSyncFailed = false
+  if (Object.keys(changes).length) {
+    try {
+      await update(ref(db), changes)
+    } catch {
+      markerSyncFailed = true
+    }
+  }
+  const leaderboardResults = await Promise.all(leaderboardRows.map(async ({ path, entry }) => {
+    try {
+      if ((await get(ref(db, path))).val()) return true
+    } catch {
+      // Try the idempotent write even when the preliminary check is unavailable.
+    }
     try {
       await set(ref(db, path), entry)
+      return true
     } catch {
-      // A level may since have been unpublished; its private completion and public profile count remain valid.
+      try {
+        return Boolean((await get(ref(db, path))).val())
+      } catch {
+        return false
+      }
     }
   }))
+  return {
+    markerSyncFailed,
+    failedLeaderboards: leaderboardResults.filter((published) => !published).length,
+  }
 }
 
 export async function saveAdminPuzzle(puzzle: AdminPuzzle, uid: string) {
@@ -249,28 +367,47 @@ export async function submitCorrectAnswer(
   const db = requireDb()
   const safeElapsed = Math.max(0, Math.min(Math.round(elapsedMs), 604_800_000))
   const submissionPath = `submissions/${uid}/${period}/${key}`
-  await set(ref(db, submissionPath), {
-    answer: normalizeAnswer(answer),
-    elapsedMs: safeElapsed,
-    completedAt: serverTimestamp(),
-  })
-  const saved = (await get(ref(db, submissionPath))).val() as Completion
-  await set(ref(db, `leaderboards/${period}/${key}/${uid}`), {
-    username,
-    elapsedMs: saved.elapsedMs,
-    completedAt: saved.completedAt,
-  })
-  return saved
+  let saved = (await get(ref(db, submissionPath))).val() as Completion | null
+  if (!saved) {
+    try {
+      await set(ref(db, submissionPath), {
+        answer: normalizeAnswer(answer),
+        elapsedMs: safeElapsed,
+        completedAt: serverTimestamp(),
+      })
+    } catch (error) {
+      if (isPermissionDenied(error)) throw new IncorrectAnswerError()
+      throw error
+    }
+    saved = (await get(ref(db, submissionPath))).val() as Completion | null
+    if (!saved) throw new Error('Your solve could not be confirmed. Please check your progress and try again.')
+  }
+  let leaderboardPublished = true
+  try {
+    await publishClassicLeaderboardEntry(db, uid, username, period, key, saved)
+  } catch {
+    leaderboardPublished = false
+  }
+  return { completion: saved, leaderboardPublished }
 }
 
 export async function submitCampaignAnswer(uid: string, difficulty: CampaignDifficulty, id: string, answer: string, elapsedMs: number): Promise<CampaignCompletion> {
   const db = requireDb()
   const safeElapsed = Math.max(0, Math.min(Math.round(elapsedMs), 604_800_000))
   const submissionPath = `campaignSubmissions/${uid}/${difficulty}/${id}`
-  await set(ref(db, submissionPath), {
-    answer: normalizeAnswer(answer),
-    elapsedMs: safeElapsed,
-    completedAt: serverTimestamp(),
-  })
-  return (await get(ref(db, submissionPath))).val() as CampaignCompletion
+  const existing = (await get(ref(db, submissionPath))).val() as CampaignCompletion | null
+  if (existing) return existing
+  try {
+    await set(ref(db, submissionPath), {
+      answer: normalizeAnswer(answer),
+      elapsedMs: safeElapsed,
+      completedAt: serverTimestamp(),
+    })
+  } catch (error) {
+    if (isPermissionDenied(error)) throw new IncorrectAnswerError()
+    throw error
+  }
+  const saved = (await get(ref(db, submissionPath))).val() as CampaignCompletion | null
+  if (!saved) throw new Error('Your level could not be confirmed. Please check your campaign progress and try again.')
+  return saved
 }

@@ -5,13 +5,18 @@ A static, browser-delivered puzzle app backed directly by the owner's Firebase A
 
 ## User experience
 - Players can create an account, sign in, and sign out with Firebase email/password authentication.
+- If Firebase Auth creates an account but profile setup fails, the app must either remove the incomplete Auth account or clearly guide the player to sign in; repeating signup with an email already created by a prior attempt must recover through valid sign-in rather than strand the player.
 - Public marketing pages expose useful, crawlable initial HTML with distinct page metadata, canonical and social URLs, structured site data, internal links, and an XML sitemap; authenticated account data stays out of indexable page content.
 - The username entered at signup is the player's profile and leaderboard name, preserving its capitalization; usernames are compared case-insensitively only for uniqueness.
+- A player's profile must finish loading before a solve is submitted, so the leaderboard name matches the persisted profile required by Firebase rules.
 - The app presents daily, weekly, and monthly puzzles, supports answer submission, and records completed puzzles.
 - At phone widths, every primary area remains reachable through touch-friendly navigation, and content and form controls reflow without horizontal scrolling or forced browser zoom.
 - For an unsolved puzzle, elapsed solving time is saved per puzzle in the current browser and resumes after a refresh, switching cadence/level, or leaving and returning; an incorrect answer keeps the timer, and a successful solve clears its draft timer.
 - Answer matching is case-insensitive and ignores all whitespace, consistently across classic puzzles and campaign levels.
 - Each period has its own leaderboard showing username and completion time, and each account has completion statistics/history.
+- If a private completion is saved but its public leaderboard row is not, the app must retry publication from saved completion history and distinguish a saved solve from a published leaderboard time.
+- Campaign completion and leaderboard publication failures must be observable to the player and retried when saved progress is next loaded; they must not be silently discarded.
+- Incorrect answers use simple feedback (“You got the answer wrong.”) and do not expose Firebase-rules implementation details; infrastructure failures remain distinct from wrong-answer feedback.
 - Public player profiles are openable from scoreboards and show username, total solved count, and completion totals by classic cadence and campaign difficulty; private answers, emails, and full account records are never exposed.
 - The Play tab links to Campaign, and each selected campaign level has a public fastest-solve leaderboard with player-profile links.
 - The admin panel supports creating and editing puzzle content as HTML, setting its answer, selecting a daily/weekly/monthly period key, and publishing or unpublishing it.

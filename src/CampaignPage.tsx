@@ -100,9 +100,9 @@ export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, us
       setAnswer('')
     } catch (error) {
       const message = error instanceof Error ? error.message : ''
-      setSubmitError(message.includes('PERMISSION_DENIED') || message.includes('permission_denied')
-        ? 'That answer was not accepted, or the latest Firebase campaign rules still need to be published.'
-        : message || 'That answer was not accepted. Give it another try.')
+      setSubmitError(message.toLowerCase().includes('permission_denied')
+        ? 'Your answer could not be checked right now. Please try again.'
+        : message || 'You got the answer wrong.')
     } finally {
       setBusy(false)
     }

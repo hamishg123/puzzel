@@ -10,6 +10,7 @@ import {
   logOut,
   publishCampaignCompletionMarkers,
   publishClassicCompletionMarkers,
+  publishClassicLeaderboardEntries,
   readProfile,
   readPublicPlayerProfile,
   register,
@@ -69,11 +70,19 @@ function readDemo(): DemoState {
   return makeInitialDemo()
 }
 
+function errorText(error: unknown): string {
+  if (!error || typeof error !== 'object') return ''
+  const code = 'code' in error ? String(error.code) : ''
+  const message = error instanceof Error ? error.message : ''
+  return `${code} ${message}`
+}
+
 function displayError(error: unknown): string {
   if (error instanceof Error) {
-    if (error.message.includes('auth/email-already-in-use')) return 'That email already has an account. Try signing in instead.'
-    if (error.message.includes('auth/invalid-credential')) return 'Those sign-in details did not match an account.'
-    if (error.message.includes('PERMISSION_DENIED') || error.message.includes('permission_denied')) return 'That answer was not accepted, or your Firebase rules need to be published.'
+    const details = errorText(error).toLowerCase()
+    if (details.includes('auth/email-already-in-use')) return 'That email already has an account. Try signing in instead.'
+    if (details.includes('auth/invalid-credential')) return 'Those sign-in details did not match an account.'
+    if (details.includes('permission_denied')) return 'That could not be saved right now. Please try again.'
     return error.message
   }
   return 'Something went wrong. Please try again.'
@@ -122,8 +131,6 @@ function App() {
   const [selectedPlayerError, setSelectedPlayerError] = useState('')
   const [profileReturnTab, setProfileReturnTab] = useState<Tab>('leaderboard')
   const signupPendingRef = useRef(false)
-  const profileUsernameRef = useRef(profile?.username ?? '')
-  profileUsernameRef.current = profile?.username ?? ''
 
   useEffect(() => {
     if (isDemo) {
@@ -180,8 +187,6 @@ function App() {
     }, (error) => setNotice(`Firebase progress lookup failed: ${displayError(error)}`))
     const stopCampaignCompletions = watchCampaignCompletions(user.uid, (data) => {
       setCampaignCompletions(data)
-      const publicUsername = profileUsernameRef.current || user.displayName || user.email?.split('@')[0] || 'player'
-      void publishCampaignCompletionMarkers(user.uid, publicUsername, data).catch(() => undefined)
     }, (error) => setNotice(`Campaign progress lookup failed: ${displayError(error)}`))
     return () => {
       active = false
@@ -190,6 +195,37 @@ function App() {
       stopCampaignCompletions()
     }
   }, [demo.campaignCompletions, demo.completions, isDemo, user])
+
+  useEffect(() => {
+    if (isDemo || !user || !profile?.username || !completions.length) return
+    let active = true
+    const grouped = completions.reduce<Record<string, Record<string, Completion>>>((groups, row) => {
+      groups[row.period] ??= {}
+      groups[row.period][row.key] = row.completion
+      return groups
+    }, {})
+    void publishClassicLeaderboardEntries(user.uid, profile.username, grouped).then(({ failed }) => {
+      if (active && failed) setNotice('Your solve is saved, but one or more times are not on the leaderboard yet. The app will retry when you return.')
+    }).catch(() => {
+      if (active) setNotice('Your solve is saved, but leaderboard sync could not be completed. The app will retry when you return.')
+    })
+    return () => { active = false }
+  }, [completions, isDemo, profile?.username, user])
+
+  useEffect(() => {
+    if (isDemo || !user || !profile?.username) return
+    const hasCompletions = Object.values(campaignCompletions).some((levels) => Object.keys(levels ?? {}).length > 0)
+    if (!hasCompletions) return
+    let active = true
+    void publishCampaignCompletionMarkers(user.uid, profile.username, campaignCompletions).then((result) => {
+      if (!active) return
+      if (result.failedLeaderboards) setNotice('Your campaign solve is saved, but one or more times could not be added to the campaign leaderboard. The app will retry when you return.')
+      else if (result.markerSyncFailed) setNotice('Your campaign progress is saved, but your public profile stats could not be updated yet.')
+    }).catch(() => {
+      if (active) setNotice('Your campaign solve is saved, but leaderboard sync could not be completed. The app will retry when you return.')
+    })
+    return () => { active = false }
+  }, [campaignCompletions, isDemo, profile?.username, user])
 
   useEffect(() => {
     if (tab !== 'player' || !selectedPlayerUid) return
@@ -274,6 +310,10 @@ function App() {
       setNotice('Create an account or sign in to save a solve.')
       return
     }
+    if (!isDemo && !profile?.username) {
+      setNotice('Your account profile is still loading. Please try again in a moment.')
+      return
+    }
     setBusy(true)
     setNotice('')
     const elapsedMs = Math.max(1000, Math.round(getElapsedMs()))
@@ -281,7 +321,7 @@ function App() {
       if (isDemo) {
         const stored = demo.puzzles.find((puzzle) => puzzle.period === activePeriod && puzzle.periodKey === currentPuzzle.periodKey)
         if (!stored || normalizeAnswer(answer) !== normalizeAnswer(stored.answer)) {
-          setNotice('Not quite. Give it another look.')
+          setNotice('You got the answer wrong.')
           setBusy(false)
           return
         }
@@ -290,9 +330,11 @@ function App() {
         clearPuzzleTimer()
         setNotice('Clean solve. You’re on the board.')
       } else {
-        await submitCorrectAnswer(user!.uid, username, activePeriod, currentPuzzle.periodKey, answer, elapsedMs)
+        const result = await submitCorrectAnswer(user!.uid, profile!.username, activePeriod, currentPuzzle.periodKey, answer, elapsedMs)
         clearPuzzleTimer()
-        setNotice('Clean solve. Your result is on the board.')
+        setNotice(result.leaderboardPublished
+          ? 'Clean solve. Your result is on the board.'
+          : 'Clean solve. Your time is saved, but it could not be added to the leaderboard yet.')
       }
       setAnswer('')
     } catch (error) {
@@ -318,8 +360,24 @@ function App() {
       if (authMode === 'register') {
         signupPendingRef.current = true
         try {
-          await register(email, password, name)
-          setProfile({ username: name.replace(/^@/, ''), createdAt: Date.now() })
+          try {
+            await register(email, password, name)
+            setProfile({ username: name.replace(/^@/, ''), createdAt: Date.now() })
+          } catch (error) {
+            if (!errorText(error).includes('auth/email-already-in-use')) throw error
+            const credential = await signIn(email, password)
+            setShowAuth(false)
+            const existingProfile = await readProfile(credential.user.uid)
+            if (existingProfile) {
+              setProfile(existingProfile)
+              setNotice('That account already existed, so you’re signed in.')
+            } else {
+              const recoveredUsername = await claimUsername(credential.user.uid, name)
+              setProfile({ username: recoveredUsername, createdAt: Date.now() })
+              setNotice('Your account is ready. Your first solve is waiting.')
+            }
+            return
+          }
         } finally {
           signupPendingRef.current = false
         }
@@ -368,7 +426,7 @@ function App() {
   async function handleCampaignSubmit(puzzle: CampaignPuzzle, submittedAnswer: string, elapsedMs: number): Promise<CampaignCompletion> {
     if (isDemo) {
       const stored = demo.campaignPuzzles.find((item) => item.difficulty === puzzle.difficulty && item.id === puzzle.id)
-      if (!stored || normalizeAnswer(submittedAnswer) !== normalizeAnswer(stored.answer)) throw new Error('Not quite. Give it another look.')
+      if (!stored || normalizeAnswer(submittedAnswer) !== normalizeAnswer(stored.answer)) throw new Error('You got the answer wrong.')
       const completion: CampaignCompletion = { answer: normalizeAnswer(submittedAnswer), elapsedMs, completedAt: Date.now() }
       setDemo({
         ...demo,
@@ -380,6 +438,7 @@ function App() {
       return completion
     }
     if (!user) throw new Error('Sign in to save campaign progress.')
+    if (!profile?.username) throw new Error('Your account profile is still loading. Please try again in a moment.')
     return submitCampaignAnswer(user.uid, puzzle.difficulty, puzzle.id, submittedAnswer, elapsedMs)
   }
 

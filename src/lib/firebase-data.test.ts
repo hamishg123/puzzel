@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   auth: {},
   database: {},
   createUserWithEmailAndPassword: vi.fn(),
+  deleteUser: vi.fn(),
   onAuthStateChanged: vi.fn(),
   signInWithEmailAndPassword: vi.fn(),
   signOut: vi.fn(),
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('firebase/auth', () => ({
   createUserWithEmailAndPassword: mocks.createUserWithEmailAndPassword,
+  deleteUser: mocks.deleteUser,
   onAuthStateChanged: mocks.onAuthStateChanged,
   signInWithEmailAndPassword: mocks.signInWithEmailAndPassword,
   signOut: mocks.signOut,
@@ -37,27 +39,40 @@ vi.mock('firebase/database', () => ({
 
 vi.mock('./firebase', () => ({ auth: mocks.auth, database: mocks.database }))
 
-import { register } from './firebase-data'
+import {
+  publishCampaignCompletionMarkers,
+  publishClassicLeaderboardEntries,
+  register,
+  submitCampaignAnswer,
+  submitCorrectAnswer,
+} from './firebase-data'
 
-describe('signup username persistence', () => {
+function denied() {
+  return Object.assign(new Error('PERMISSION_DENIED: Permission denied.'), { code: 'PERMISSION_DENIED' })
+}
+
+describe('Firebase account and completion persistence', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    const user = { uid: 'new-player', displayName: null }
-    mocks.createUserWithEmailAndPassword.mockResolvedValue({ user })
+    mocks.createUserWithEmailAndPassword.mockResolvedValue({ user: { uid: 'new-player', displayName: null } })
+    mocks.deleteUser.mockResolvedValue(undefined)
     mocks.get.mockResolvedValue({ val: () => null })
     mocks.runTransaction.mockResolvedValue({ committed: true })
+    mocks.serverTimestamp.mockReturnValue(1234)
     mocks.set.mockResolvedValue(undefined)
+    mocks.update.mockResolvedValue(undefined)
     mocks.updateProfile.mockResolvedValue(undefined)
+    mocks.signOut.mockResolvedValue(undefined)
   })
 
-  it('stores the entered username casing and uses a lowercase key only for uniqueness', async () => {
+  it('preserves the entered username while reserving lowercase uniqueness and the exact-case rules lookup', async () => {
     const credential = await register('player@example.com', 'password123', '  PatternPro  ')
 
     expect(credential.user.uid).toBe('new-player')
-    expect(mocks.runTransaction).toHaveBeenCalledWith(
-      { database: mocks.database, path: 'usernames/patternpro' },
-      expect.any(Function),
-    )
+    expect(mocks.runTransaction.mock.calls.slice(0, 2).map(([usernameRef]) => usernameRef.path)).toEqual([
+      'usernames/patternpro',
+      'usernames/PatternPro',
+    ])
     expect(mocks.set).toHaveBeenCalledWith(
       { database: mocks.database, path: 'profiles/new-player' },
       expect.objectContaining({ username: 'PatternPro' }),
@@ -66,5 +81,108 @@ describe('signup username persistence', () => {
       credential.user,
       { displayName: 'PatternPro' },
     )
+  })
+
+  it('deletes the newly created Auth user if profile setup fails', async () => {
+    const user = { uid: 'new-player', displayName: null }
+    mocks.createUserWithEmailAndPassword.mockResolvedValue({ user })
+    mocks.set.mockRejectedValueOnce(denied())
+
+    await expect(register('player@example.com', 'password123', 'PatternPro')).rejects.toThrow('PERMISSION_DENIED')
+
+    expect(mocks.deleteUser).toHaveBeenCalledWith(user)
+  })
+
+  it('saves a correct classic solve and publishes its saved time to the leaderboard', async () => {
+    const submissionPath = 'submissions/player-1/daily/2026-12-16'
+    let saved: Record<string, unknown> | null = null
+    mocks.get.mockImplementation(async (target: { path: string }) => ({
+      val: () => target.path === submissionPath ? saved : null,
+    }))
+    mocks.set.mockImplementation(async (target: { path: string }, value: Record<string, unknown>) => {
+      if (target.path === submissionPath) saved = { ...value, completedAt: 1234 }
+    })
+
+    const result = await submitCorrectAnswer('player-1', 'PatternPro', 'daily', '2026-12-16', '2 4', 8750)
+
+    expect(result).toEqual({
+      completion: { answer: '24', elapsedMs: 8750, completedAt: 1234 },
+      leaderboardPublished: true,
+    })
+    expect(mocks.set).toHaveBeenCalledWith(
+      { database: mocks.database, path: 'leaderboards/daily/2026-12-16/player-1' },
+      { username: 'PatternPro', elapsedMs: 8750, completedAt: 1234 },
+    )
+  })
+
+  it('uses plain wrong-answer feedback when Firebase rejects the classic answer', async () => {
+    mocks.set.mockRejectedValueOnce(denied())
+
+    await expect(submitCorrectAnswer('player-1', 'PatternPro', 'daily', '2026-12-16', 'wrong', 1000))
+      .rejects.toMatchObject({ message: 'You got the answer wrong.' })
+  })
+
+  it('keeps a saved solve when leaderboard publication fails', async () => {
+    const submissionPath = 'submissions/player-1/daily/2026-12-16'
+    let saved: Record<string, unknown> | null = null
+    mocks.get.mockImplementation(async (target: { path: string }) => ({
+      val: () => target.path === submissionPath ? saved : null,
+    }))
+    mocks.set.mockImplementation(async (target: { path: string }, value: Record<string, unknown>) => {
+      if (target.path === submissionPath) saved = { ...value, completedAt: 1234 }
+      else throw denied()
+    })
+
+    const result = await submitCorrectAnswer('player-1', 'PatternPro', 'daily', '2026-12-16', '24', 8750)
+
+    expect(result).toEqual({
+      completion: { answer: '24', elapsedMs: 8750, completedAt: 1234 },
+      leaderboardPublished: false,
+    })
+  })
+
+  it('retries leaderboard publication from an already-saved classic completion', async () => {
+    const completion = { answer: '24', elapsedMs: 8750, completedAt: 1234 }
+    mocks.get.mockImplementation(async (target: { path: string }) => ({
+      val: () => target.path === 'submissions/player-1/daily/2026-12-16' ? completion : null,
+    }))
+
+    const result = await submitCorrectAnswer('player-1', 'PatternPro', 'daily', '2026-12-16', '24', 9000)
+
+    expect(result).toEqual({ completion, leaderboardPublished: true })
+    expect(mocks.set).toHaveBeenCalledTimes(1)
+    expect(mocks.set).toHaveBeenCalledWith(
+      { database: mocks.database, path: 'leaderboards/daily/2026-12-16/player-1' },
+      { username: 'PatternPro', elapsedMs: 8750, completedAt: 1234 },
+    )
+  })
+
+  it('retries missing classic leaderboard rows from account completion history', async () => {
+    const result = await publishClassicLeaderboardEntries('player-1', 'PatternPro', {
+      daily: { '2026-12-16': { elapsedMs: 8750, completedAt: 1234 } },
+    })
+
+    expect(result).toEqual({ failed: 0 })
+    expect(mocks.set).toHaveBeenCalledWith(
+      { database: mocks.database, path: 'leaderboards/daily/2026-12-16/player-1' },
+      { username: 'PatternPro', elapsedMs: 8750, completedAt: 1234 },
+    )
+  })
+
+  it('reports campaign leaderboard write failures instead of silently swallowing them', async () => {
+    mocks.set.mockRejectedValue(denied())
+
+    const result = await publishCampaignCompletionMarkers('player-1', 'PatternPro', {
+      easy: { '001': { elapsedMs: 8750, completedAt: 1234 } },
+    })
+
+    expect(result).toEqual({ markerSyncFailed: false, failedLeaderboards: 1 })
+  })
+
+  it('uses plain wrong-answer feedback when the protected campaign answer check rejects a submission', async () => {
+    mocks.set.mockRejectedValueOnce(denied())
+
+    await expect(submitCampaignAnswer('player-1', 'easy', '001', 'wrong', 1000))
+      .rejects.toMatchObject({ message: 'You got the answer wrong.' })
   })
 })
