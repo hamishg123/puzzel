@@ -62,18 +62,41 @@
     },
     "profiles": {
       "$uid": {
-        ".read": "auth != null && (auth.uid == $uid || root.child('admins').child(auth.uid).val() == true)",
+        ".read": true,
         ".write": "auth != null && auth.uid == $uid",
         ".validate": "newData.hasChildren(['username', 'createdAt'])",
         "username": {
           ".validate": "newData.isString() && newData.val().length >= 3 && newData.val().length <= 20 && root.child('usernames').child(newData.val()).val() == auth.uid"
-        }
+        },
+        "createdAt": { ".validate": "newData.isNumber() && newData.val() > 0" },
+        "$other": { ".validate": false }
       }
     },
     "usernames": {
       "$name": {
         ".read": true,
         ".write": "auth != null && ((newData.exists() && newData.val() == auth.uid && (!data.exists() || data.val() == auth.uid)) || (!newData.exists() && data.val() == auth.uid))"
+      }
+    },
+    "publicCompletions": {
+      ".read": true,
+      "$uid": {
+        "classic": {
+          "$period": {
+            "$periodKey": {
+              ".write": "auth != null && auth.uid == $uid && newData.val() == true && (!data.exists() || data.val() == true) && root.child('submissions').child($uid).child($period).child($periodKey).exists()",
+              ".validate": "newData.isBoolean() && newData.val() == true"
+            }
+          }
+        },
+        "campaign": {
+          "$difficulty": {
+            "$campaignId": {
+              ".write": "auth != null && auth.uid == $uid && newData.val() == true && (!data.exists() || data.val() == true) && root.child('campaignSubmissions').child($uid).child($difficulty).child($campaignId).exists()",
+              ".validate": "newData.isBoolean() && newData.val() == true"
+            }
+          }
+        }
       }
     },
     "campaignSubmissions": {
@@ -107,6 +130,21 @@
           ".read": true,
           "$uid": {
             ".write": "auth != null && auth.uid == $uid && !data.exists() && root.child('submissions').child($uid).child($period).child($periodKey).exists() && root.child('submissions').child($uid).child($period).child($periodKey).child('elapsedMs').val() == newData.child('elapsedMs').val() && root.child('submissions').child($uid).child($period).child($periodKey).child('completedAt').val() == newData.child('completedAt').val() && root.child('profiles').child($uid).child('username').val() == newData.child('username').val() && root.child('puzzles').child($period).child($periodKey).child('published').val() == true"
+          }
+        }
+      }
+    },
+    "campaignLeaderboards": {
+      "$difficulty": {
+        "$campaignId": {
+          ".read": true,
+          "$uid": {
+            ".write": "auth != null && auth.uid == $uid && root.child('campaigns').child($difficulty).child($campaignId).child('published').val() == true && root.child('campaignSubmissions').child($uid).child($difficulty).child($campaignId).exists() && root.child('campaignSubmissions').child($uid).child($difficulty).child($campaignId).child('elapsedMs').val() == newData.child('elapsedMs').val() && root.child('campaignSubmissions').child($uid).child($difficulty).child($campaignId).child('completedAt').val() == newData.child('completedAt').val() && root.child('profiles').child($uid).child('username').val() == newData.child('username').val() && (!data.exists() || (data.child('username').val() == newData.child('username').val() && data.child('elapsedMs').val() == newData.child('elapsedMs').val() && data.child('completedAt').val() == newData.child('completedAt').val()))",
+            ".validate": "newData.hasChildren(['username', 'elapsedMs', 'completedAt'])",
+            "username": { ".validate": "newData.isString() && newData.val().length >= 3 && newData.val().length <= 20" },
+            "elapsedMs": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 604800000" },
+            "completedAt": { ".validate": "newData.isNumber() && newData.val() > 0" },
+            "$other": { ".validate": false }
           }
         }
       }

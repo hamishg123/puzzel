@@ -38,6 +38,26 @@ export interface Profile {
   createdAt: number
 }
 
+export interface PublicCompletionIndex {
+  classic?: Partial<Record<Period, Record<string, boolean>>>
+  campaign?: Partial<Record<CampaignDifficulty, Record<string, boolean>>>
+}
+
+export interface PublicPlayerProfile extends Profile {
+  uid: string
+  stats: {
+    total: number
+    classic: number
+    campaign: number
+    daily: number
+    weekly: number
+    monthly: number
+    easy: number
+    medium: number
+    hard: number
+  }
+}
+
 export interface Completion {
   answer?: string
   elapsedMs: number
@@ -54,6 +74,13 @@ export interface CampaignCompletion {
 export interface LeaderboardEntry extends Completion {
   uid: string
   username: string
+}
+
+export interface CampaignLeaderboardEntry {
+  uid: string
+  username: string
+  elapsedMs: number
+  completedAt: number
 }
 
 export const PERIODS: Period[] = ['daily', 'weekly', 'monthly']

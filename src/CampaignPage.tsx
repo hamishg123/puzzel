@@ -3,7 +3,7 @@ import DOMPurify from 'dompurify'
 import type { User } from 'firebase/auth'
 import { campaignLevelState } from './lib/campaign-utils'
 import { formatElapsed } from './lib/puzzle-utils'
-import { CAMPAIGN_DIFFICULTIES, CAMPAIGN_DIFFICULTY_LABELS, type CampaignCompletion, type CampaignDifficulty, type CampaignPuzzle } from './types'
+import { CAMPAIGN_DIFFICULTIES, CAMPAIGN_DIFFICULTY_LABELS, type CampaignCompletion, type CampaignDifficulty, type CampaignLeaderboardEntry, type CampaignPuzzle } from './types'
 
 const difficultyDescriptions: Record<CampaignDifficulty, string> = {
   easy: 'Warm-up puzzles to get you into the flow.',
@@ -19,18 +19,23 @@ type CampaignPageProps = {
   isDemo: boolean
   isAdmin: boolean
   user: User | null
+  username: string
   onRequireAuth: () => void
   onOpenAdmin: () => void
+  onOpenPlayer: (uid: string, fallbackUsername: string) => void
+  onWatchLeaderboard: (difficulty: CampaignDifficulty, id: string, callback: (items: CampaignLeaderboardEntry[]) => void, onError?: (error: Error) => void) => () => void
   onSubmit: (puzzle: CampaignPuzzle, answer: string, elapsedMs: number) => Promise<CampaignCompletion>
 }
 
-export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, user, onRequireAuth, onOpenAdmin, onSubmit }: CampaignPageProps) {
+export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, user, username, onRequireAuth, onOpenAdmin, onOpenPlayer, onWatchLeaderboard, onSubmit }: CampaignPageProps) {
   const [difficulty, setDifficulty] = useState<CampaignDifficulty>('easy')
   const [selectedId, setSelectedId] = useState('')
   const [answer, setAnswer] = useState('')
   const [submitError, setSubmitError] = useState('')
   const [busy, setBusy] = useState(false)
   const [localCompletions, setLocalCompletions] = useState<Record<string, Record<string, CampaignCompletion>>>({})
+  const [levelLeaderboard, setLevelLeaderboard] = useState<CampaignLeaderboardEntry[]>([])
+  const [leaderboardError, setLeaderboardError] = useState('')
   const startedAt = useRef(performance.now())
 
   const levels = useMemo(() => puzzles
@@ -45,12 +50,30 @@ export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, us
     ?? null
   const selectedState = selected ? campaignLevelState(selected, completedIds) : null
   const completedCount = levelsWithState.filter(({ state }) => state === 'completed').length
+  const selectedCompletion = selected ? completedForDifficulty[selected.id] : undefined
 
   useEffect(() => {
     setAnswer('')
     setSubmitError('')
     startedAt.current = performance.now()
   }, [difficulty, selected?.id])
+
+  useEffect(() => {
+    setLeaderboardError('')
+    if (!selected) {
+      setLevelLeaderboard([])
+      return
+    }
+    if (isDemo) {
+      setLevelLeaderboard(selectedCompletion ? [{ uid: 'demo-guest', username, elapsedMs: selectedCompletion.elapsedMs, completedAt: selectedCompletion.completedAt }] : [])
+      return
+    }
+    return onWatchLeaderboard(difficulty, selected.id, setLevelLeaderboard, (error) => {
+      setLeaderboardError(error.message.includes('PERMISSION_DENIED') || error.message.includes('permission_denied')
+        ? 'Publish the updated database.rules.json to enable campaign leaderboards.'
+        : 'Campaign leaderboard is temporarily unavailable.')
+    })
+  }, [difficulty, isDemo, onWatchLeaderboard, selected?.id, selectedCompletion])
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -129,5 +152,10 @@ export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, us
         </> : <div className="campaign-no-puzzle"><span className="empty-puzzle-mark">✳</span><h2>{levels.length ? 'You’ve cleared this path.' : 'Your first level is on its way.'}</h2><p>{levels.length ? 'Every published level in this difficulty is complete.' : 'Once a level is published, your campaign will begin here.'}</p>{isAdmin && <button className="button button-dark" onClick={onOpenAdmin}>Manage campaign levels ↗</button>}</div>}
       </article>
     </div>
+    <section className="campaign-board-panel" aria-label="Campaign level leaderboard">
+      <div className="campaign-board-heading"><div><span className="eyebrow">FASTEST SOLVES</span><h2>{selected ? `${CAMPAIGN_DIFFICULTY_LABELS[difficulty]} · Level ${String(selected.order).padStart(2, '0')}` : 'Level leaderboard'}</h2></div><span>{levelLeaderboard.length} {levelLeaderboard.length === 1 ? 'SOLVE' : 'SOLVES'}</span></div>
+      {leaderboardError ? <p className="campaign-board-message" role="status">{leaderboardError}</p> : levelLeaderboard.length ? <div className="campaign-board-list">{levelLeaderboard.map((entry, index) => <div className="campaign-board-row" key={entry.uid}><span className={`rank rank-${index + 1}`}>{String(index + 1).padStart(2, '0')}</span><button className="player-link campaign-player-link" onClick={() => onOpenPlayer(entry.uid, entry.username)}><i>{entry.username.slice(0, 1).toUpperCase()}</i><b>{entry.username}{entry.uid === user?.uid ? <small>YOU</small> : null}</b></button><strong>{formatElapsed(entry.elapsedMs)}</strong></div>)}</div> : <p className="campaign-board-message">{selected ? 'No recorded times for this level yet. Be the first on the board.' : 'Choose a campaign level to see its leaderboard.'}</p>}
+      <div className="campaign-board-footnote">RANKED BY FASTEST LEVEL TIME <span>ONE BOARD PER LEVEL</span></div>
+    </section>
   </section>
 }

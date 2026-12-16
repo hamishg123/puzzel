@@ -3,10 +3,15 @@ import DOMPurify from 'dompurify'
 import type { User } from 'firebase/auth'
 import CampaignAdminPanel from './CampaignAdminPanel'
 import CampaignPage from './CampaignPage'
+import LeaderboardPage from './LeaderboardPage'
+import PublicPlayerPage from './PublicPlayerPage'
 import {
   claimUsername,
   logOut,
+  publishCampaignCompletionMarkers,
+  publishClassicCompletionMarkers,
   readProfile,
+  readPublicPlayerProfile,
   register,
   saveAdminCampaignPuzzle,
   saveAdminPuzzle,
@@ -17,6 +22,7 @@ import {
   watchAdminPuzzles,
   watchAdminRole,
   watchAuth,
+  watchCampaignLeaderboard,
   watchCampaignCompletions,
   watchCampaignPuzzles,
   watchCompletions,
@@ -25,7 +31,7 @@ import {
 } from './lib/firebase-data'
 import { firebaseConfigured } from './lib/firebase'
 import { formatDate, formatElapsed, isValidPeriodKey, makeDemoPuzzles, normalizeAnswer, periodKey } from './lib/puzzle-utils'
-import { PERIOD_LABELS, PERIODS, type AdminCampaignPuzzle, type AdminPuzzle, type CampaignCompletion, type CampaignPuzzle, type Completion, type LeaderboardEntry, type Period, type Profile, type Puzzle } from './types'
+import { PERIOD_LABELS, PERIODS, type AdminCampaignPuzzle, type AdminPuzzle, type CampaignCompletion, type CampaignPuzzle, type Completion, type LeaderboardEntry, type Period, type Profile, type PublicPlayerProfile, type Puzzle } from './types'
 
 const STORE_KEY = 'puzzel-demo-v1'
 type DemoState = {
@@ -34,7 +40,7 @@ type DemoState = {
   campaignPuzzles: AdminCampaignPuzzle[]
   campaignCompletions: Record<string, Record<string, CampaignCompletion>>
 }
-type Tab = 'play' | 'campaign' | 'leaderboard' | 'account' | 'admin'
+type Tab = 'play' | 'campaign' | 'leaderboard' | 'account' | 'admin' | 'player'
 
 function makeInitialDemo(): DemoState {
   const puzzles = makeDemoPuzzles().map((puzzle, index) => ({
@@ -77,6 +83,7 @@ function NavMark({ kind }: { kind: Tab }) {
     campaign: 'M4 5h4l2 4h4l2 4h4 M4 19h4l2-4h4l2-4h4 M4 5v14',
     leaderboard: 'M5 19V11h3v8z M10.5 19V5h3v14z M16 19v-9h3v9z',
     account: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4.5 21a7.5 7.5 0 0 1 15 0z',
+    player: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4.5 21a7.5 7.5 0 0 1 15 0z',
     admin: 'M4 5h16v3H4z M4 10.5h10v3H4z M4 16h16v3H4z',
   }
   return <svg viewBox="0 0 24 24" aria-hidden="true"><path d={shapes[kind]} /></svg>
@@ -106,6 +113,12 @@ function App() {
   const [busy, setBusy] = useState(false)
   const [showAuth, setShowAuth] = useState(false)
   const [authMode, setAuthMode] = useState<'signin' | 'register'>('signin')
+  const [selectedPlayerUid, setSelectedPlayerUid] = useState('')
+  const [selectedPlayerFallbackUsername, setSelectedPlayerFallbackUsername] = useState('')
+  const [selectedPlayer, setSelectedPlayer] = useState<PublicPlayerProfile | null>(null)
+  const [selectedPlayerLoading, setSelectedPlayerLoading] = useState(false)
+  const [selectedPlayerError, setSelectedPlayerError] = useState('')
+  const [profileReturnTab, setProfileReturnTab] = useState<Tab>('leaderboard')
   const startedAt = useRef(performance.now())
 
   useEffect(() => {
@@ -158,15 +171,39 @@ function App() {
         Object.entries(periodRows ?? {}).map(([key, completion]) => ({ period: period as Period, key, completion })),
       )
       setCompletions(rows)
+      void publishClassicCompletionMarkers(user.uid, data).catch(() => undefined)
     }, (error) => setNotice(`Firebase progress lookup failed: ${displayError(error)}`))
-    const stopCampaignCompletions = watchCampaignCompletions(user.uid, setCampaignCompletions, (error) => setNotice(`Campaign progress lookup failed: ${displayError(error)}`))
+    const stopCampaignCompletions = watchCampaignCompletions(user.uid, (data) => {
+      setCampaignCompletions(data)
+      const publicUsername = profile?.username || user.displayName || user.email?.split('@')[0] || 'player'
+      void publishCampaignCompletionMarkers(user.uid, publicUsername, data).catch(() => undefined)
+    }, (error) => setNotice(`Campaign progress lookup failed: ${displayError(error)}`))
     return () => {
       active = false
       stopRole()
       stopCompletions()
       stopCampaignCompletions()
     }
-  }, [demo.campaignCompletions, demo.completions, isDemo, user])
+  }, [demo.campaignCompletions, demo.completions, isDemo, profile?.username, user])
+
+  useEffect(() => {
+    if (tab !== 'player' || !selectedPlayerUid) return
+    let active = true
+    setSelectedPlayerLoading(true)
+    setSelectedPlayerError('')
+    readPublicPlayerProfile(selectedPlayerUid, selectedPlayerFallbackUsername).then((player) => {
+      if (active) setSelectedPlayer(player)
+    }).catch((error) => {
+      const detail = error && typeof error === 'object' && 'code' in error ? String(error.code) : ''
+      const message = error instanceof Error ? error.message : ''
+      if (active) setSelectedPlayerError(`${detail} ${message}`.toLowerCase().includes('permission')
+        ? 'Publish the updated database.rules.json to enable public profiles.'
+        : 'This player profile could not be loaded right now.')
+    }).finally(() => {
+      if (active) setSelectedPlayerLoading(false)
+    })
+    return () => { active = false }
+  }, [selectedPlayerFallbackUsername, selectedPlayerUid, tab])
 
   useEffect(() => {
     if (isDemo || !user || !isAdmin) return
@@ -332,6 +369,22 @@ function App() {
     setNotice('Signed out.')
   }
 
+  function openPlayer(uid: string, fallbackUsername = '') {
+    if (isDemo || uid === 'demo-guest') {
+      setTab('account')
+      return
+    }
+    if (uid === user?.uid) {
+      setTab('account')
+      return
+    }
+    setProfileReturnTab(tab === 'player' ? 'leaderboard' : tab)
+    setSelectedPlayerUid(uid)
+    setSelectedPlayerFallbackUsername(fallbackUsername)
+    setSelectedPlayer(null)
+    setTab('player')
+  }
+
   const navItems: Array<{ key: Tab; label: string }> = [
     { key: 'play', label: 'Play' },
     { key: 'campaign', label: 'Campaign' },
@@ -368,7 +421,10 @@ function App() {
                 {completion ? <div className="solved-banner"><span className="solved-check">✓</span><div><b>Solved. Nice work.</b><small>Your time: {formatElapsed(completion.elapsedMs)} · {isDemo ? 'saved on this device' : 'saved to your account'}</small></div><span className="solved-stamp">ON THE BOARD</span></div> : <form className="answer-form" onSubmit={handleSubmit}><label htmlFor="answer">YOUR ANSWER <span>TYPE IT, THEN HIT ENTER</span></label><div className="answer-field"><input id="answer" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="What’s your answer?" autoComplete="off" /><button className="button button-lime" type="submit" disabled={busy || !answer.trim()}>{busy ? 'Checking…' : 'Submit answer'} <b>↗</b></button></div>{!isDemo && !user && <p className="inline-hint">Sign in to save your solve and appear on the leaderboard.</p>}</form>}</div><div className="puzzle-footer"><span>NO HINTS. NO PRESSURE.</span><span>JUST YOU & THE PATTERN <b>↗</b></span></div></article>
               <aside className="play-aside"><div className="aside-card aside-score"><div className="aside-card-head"><span>THIS PUZZLE’S BOARD</span><button onClick={() => setTab('leaderboard')}>FULL BOARD ↗</button></div>{leaderboard.length ? <div className="mini-board">{leaderboard.slice(0, 3).map((entry, index) => <div className="mini-row" key={entry.uid}><span className={`rank rank-${index + 1}`}>{String(index + 1).padStart(2, '0')}</span><span className="mini-player"><b>{entry.username}</b><small>{index === 0 ? 'QUICK THINKER' : 'PUZZLE PLAYER'}</small></span><strong>{formatElapsed(entry.elapsedMs)}</strong></div>)}</div> : <div className="empty-board"><div className="empty-mark">↗</div><b>First solve takes the top spot.</b><span>Make your move and claim it.</span></div>}<button className="text-link" onClick={() => setTab('leaderboard')}>SEE ALL SCORES <span>→</span></button></div><div className="aside-card aside-note"><span className="note-stamp">THE PUZZEL RULE</span><p>“A good puzzle doesn’t ask for more time. Just a different angle.”</p><div className="note-footer"><span>PUZZEL CLUB</span><span>EST. TODAY</span></div></div><div className="stats-strip"><div><span>PUZZLES DONE</span><b>{String(completionCount).padStart(2, '0')}</b></div><div><span>MODES TRIED</span><b>{String(solvedPeriods).padStart(2, '0')}<i> / 03</i></b></div></div></aside>
             </section> : <div className="empty-puzzle"><div className="empty-puzzle-mark">✳</div><div><h2>No {PERIOD_LABELS[activePeriod].toLowerCase()} puzzle just yet.</h2><p>Check back soon. The next challenge is being set.</p>{isAdmin && <button className="button button-dark" onClick={() => setTab('admin')}>Create this puzzle ↗</button>}</div></div>}
+            <section className="play-campaign-promo"><div><span className="note-stamp">THE LONG GAME</span><h2>Ready for more than one puzzle?</h2><p>Choose an Easy, Medium or Hard path. Solve each level to unlock the next, then check your time against other players.</p></div><button className="button button-lime" onClick={() => setTab('campaign')}>Explore Campaign & level boards ↗</button></section>
           </>}
+
+          {tab === 'player' && <PublicPlayerPage player={selectedPlayer} loading={selectedPlayerLoading} error={selectedPlayerError} onBack={() => setTab(profileReturnTab)} />}
 
           {tab === 'campaign' && <CampaignPage
             puzzles={campaignPuzzles}
@@ -376,12 +432,15 @@ function App() {
             isDemo={isDemo}
             isAdmin={isAdmin}
             user={user}
+            username={username}
             onRequireAuth={() => { setAuthMode('signin'); setShowAuth(true); setNotice('Sign in to save campaign progress.') }}
             onOpenAdmin={() => setTab('admin')}
+            onOpenPlayer={openPlayer}
+            onWatchLeaderboard={watchCampaignLeaderboard}
             onSubmit={handleCampaignSubmit}
           />}
 
-          {tab === 'leaderboard' && <section className="subpage"><div className="eyebrow">THE PEOPLE WHO GOT THERE FIRST</div><h1>Scoreboard<span className="brand-dot">.</span></h1><p className="heading-copy">Three clocks. Three ways to climb.</p><div className="period-switch board-switch">{PERIODS.map((period, index) => <button key={period} className={`period-option ${activePeriod === period ? 'selected' : ''}`} onClick={() => setActivePeriod(period)}><span className="period-num">0{index + 1}</span><span>{PERIOD_LABELS[period]}</span><span className="period-key">{periodKey(period)}</span></button>)}</div><div className="board-panel"><div className="board-title"><span>{activePeriod.toUpperCase()} / {currentPuzzle?.periodKey || currentKey}</span><b>{leaderboard.length} {leaderboard.length === 1 ? 'SOLVE' : 'SOLVES'}</b></div><div className="board-header"><span>RANK</span><span>PLAYER</span><span>TIME</span></div>{leaderboard.length ? leaderboard.map((entry, index) => <div className={`board-row ${entry.uid === user?.uid || (isDemo && entry.uid === 'demo-guest') ? 'mine' : ''}`} key={entry.uid}><span className={`board-rank rank-${index + 1}`}>{String(index + 1).padStart(2, '0')}</span><span className="board-person"><i>{entry.username.slice(0, 1).toUpperCase()}</i><b>{entry.username}{entry.uid === user?.uid || (isDemo && entry.uid === 'demo-guest') ? <small>YOU</small> : null}</b></span><strong>{formatElapsed(entry.elapsedMs)}</strong></div>) : <div className="board-empty"><span>↗</span><b>It’s a clean slate.</b><p>Solve the puzzle to set the first time.</p><button className="button button-lime" onClick={() => setTab('play')}>Back to the puzzle ↗</button></div>}<div className="board-footnote">TIMES ARE SHOWN IN MINUTES : SECONDS <span>KEEP IT FUN. PLAY FAIR.</span></div></div></section>}
+          {tab === 'leaderboard' && <LeaderboardPage activePeriod={activePeriod} setActivePeriod={setActivePeriod} currentPuzzle={currentPuzzle} currentKey={currentKey} entries={leaderboard} isDemo={isDemo} ownUid={user?.uid} onOpenPlayer={openPlayer} onBackToPlay={() => setTab('play')} />}
 
           {tab === 'account' && <section className="subpage account-page"><div className="eyebrow">YOUR PERSONAL PUZZLE LOG</div><h1>Your stats<span className="brand-dot">.</span></h1><p className="heading-copy">Every finished puzzle is a small win worth keeping.</p><div className="account-hero"><div className="account-avatar">{username.slice(0, 1).toUpperCase()}</div><div><span className="account-label">PLAYER PROFILE</span><h2>{username}</h2><p>{isDemo ? 'Local preview account · this browser only' : user?.email}</p></div><div className="account-hero-score"><span>COMPLETED</span><b>{String(completionCount).padStart(2, '0')}</b></div></div><div className="stats-grid"><div className="stat-card"><span>TOTAL SOLVES</span><b>{completionCount}</b><small>Across all puzzle modes</small></div><div className="stat-card"><span>MODES EXPLORED</span><b>{solvedPeriods}<i> / 3</i></b><small>Daily, weekly, monthly</small></div><div className="stat-card"><span>BEST RECENT TIME</span><b>{completions.length ? formatElapsed(Math.min(...completions.map((row) => row.completion.elapsedMs))) : '—'}</b><small>Your quickest recorded solve</small></div></div><div className="history-panel"><div className="history-head"><span>COMPLETION HISTORY</span><b>{completionCount} RECORDS</b></div>{completions.length ? [...completions].sort((a, b) => b.completion.completedAt - a.completion.completedAt).map((row) => <div className="history-row" key={`${row.period}/${row.key}`}><span className="history-check">✓</span><span><b>{PERIOD_LABELS[row.period]} puzzle</b><small>{row.key}</small></span><strong>{formatElapsed(row.completion.elapsedMs)}</strong></div>) : <div className="history-empty"><span>NO SOLVES YET</span><p>Your first completion will show up here.</p><button className="button button-dark" onClick={() => setTab('play')}>Find a puzzle ↗</button></div>}</div>{!isDemo && user && <button className="button button-quiet account-signout" onClick={signOutUser}>Sign out of Puzzel</button>}</section>}
 

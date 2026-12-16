@@ -452,3 +452,44 @@ h1 { font-size: clamp(38px, 4.5vw, 62px); line-height: .99; letter-spacing: -3.3
   .campaign-form-row { grid-template-columns: 1fr; }
   .admin-mode-switch button { padding: 10px 8px 11px; font-size: 9px; }
 }
+
+
+/* Public player cards and campaign scoreboards */
+.play-campaign-promo { margin-top: 18px; padding: 19px 21px; display: flex; align-items: center; justify-content: space-between; gap: 20px; border: 1px solid #dfdde5; border-radius: 5px; background: linear-gradient(110deg, #eeedf5 0%, #fff 72%); }
+.play-campaign-promo h2 { margin: 7px 0 5px; color: var(--violet); font-size: 17px; letter-spacing: -.45px; }
+.play-campaign-promo p { max-width: 600px; margin: 0; color: #777482; font-size: 11px; line-height: 1.55; }
+.play-campaign-promo .button { flex: 0 0 auto; min-height: 39px; font-size: 10px; }
+.player-link { border: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left; text-decoration: none; cursor: pointer; }
+.player-link:hover { color: #648e32; text-decoration: underline; text-underline-offset: 3px; }
+.board-person b .player-link { font-size: inherit; font-weight: 700; }
+.campaign-board-panel { margin-top: 17px; overflow: hidden; border: 1px solid #dfdde5; border-radius: 5px; background: #fff; }
+.campaign-board-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 15px 17px; border-bottom: 1px solid #eeedf1; }
+.campaign-board-heading h2 { margin: 5px 0 0; color: var(--violet); font-size: 16px; letter-spacing: -.35px; }
+.campaign-board-heading > span { color: #898692; font: 8px var(--mono); letter-spacing: .4px; }
+.campaign-board-list { display: grid; }
+.campaign-board-row { min-height: 56px; display: grid; grid-template-columns: 42px 1fr 70px; align-items: center; gap: 10px; padding: 0 17px; border-bottom: 1px solid #f0eff2; }
+.campaign-board-row > strong { text-align: right; font: 11px var(--mono); }
+.campaign-player-link { display: flex; align-items: center; gap: 9px; font-size: 11px; }
+.campaign-player-link i { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: #eeedf4; color: var(--violet); font-size: 9px; font-style: normal; font-weight: 700; }
+.campaign-player-link b { display: flex; align-items: center; gap: 8px; }
+.campaign-player-link small { padding: 3px 5px; background: #e6f3d3; color: #526d2b; font: 7px var(--mono); }
+.campaign-board-message { min-height: 66px; display: grid; place-items: center; margin: 0; padding: 18px; color: #817e8b; font-size: 10px; text-align: center; }
+.campaign-board-footnote { min-height: 34px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 17px; color: #a09da7; font: 7px var(--mono); letter-spacing: .45px; }
+.public-profile-hero p { font-size: 10px; }
+.public-profile-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.public-campaign-progress { margin-top: 17px; border: 1px solid #e0dee5; border-radius: 5px; background: #fff; }
+.public-progress-row { min-height: 42px; display: flex; justify-content: space-between; align-items: center; padding: 0 16px; border-bottom: 1px solid #f1f0f3; color: #777482; font-size: 11px; text-transform: capitalize; }
+.public-progress-row:last-child { border-bottom: 0; }
+.public-progress-row b { color: var(--violet); font: 10px var(--mono); }
+.profile-back { margin-top: 17px; }
+
+@media (max-width: 760px) {
+  .play-campaign-promo { align-items: flex-start; flex-direction: column; }
+  .play-campaign-promo .button { width: 100%; white-space: normal; }
+}
+@media (max-width: 480px) {
+  .public-profile-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .campaign-board-row { grid-template-columns: 32px 1fr 61px; gap: 7px; padding: 0 12px; }
+  .campaign-board-heading { padding: 13px 12px; }
+  .campaign-board-footnote { padding: 0 12px; font-size: 6px; }
+}

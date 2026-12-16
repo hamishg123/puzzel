@@ -19,7 +19,8 @@ import {
 import { auth, database } from './firebase'
 import { campaignPreviousId, campaignPuzzleId } from './campaign-utils'
 import { isValidPeriodKey, normalizeAnswer } from './puzzle-utils'
-import type { AdminCampaignPuzzle, AdminPuzzle, CampaignCompletion, CampaignDifficulty, CampaignPuzzle, Completion, LeaderboardEntry, Period, Profile, Puzzle } from '../types'
+import { summarizePublicCompletions } from './player-stats'
+import type { AdminCampaignPuzzle, AdminPuzzle, CampaignCompletion, CampaignDifficulty, CampaignLeaderboardEntry, CampaignPuzzle, Completion, LeaderboardEntry, Period, Profile, PublicCompletionIndex, PublicPlayerProfile, Puzzle } from '../types'
 
 function requireDb() {
   if (!database) throw new Error('Firebase is not configured yet.')
@@ -79,6 +80,23 @@ export async function claimUsername(uid: string, username: string) {
 
 export async function readProfile(uid: string): Promise<Profile | null> {
   return (await get(ref(requireDb(), `profiles/${uid}`))).val() as Profile | null
+}
+
+export async function readPublicPlayerProfile(uid: string, fallbackUsername = ''): Promise<PublicPlayerProfile | null> {
+  const db = requireDb()
+  const [profileSnapshot, completionsSnapshot] = await Promise.all([
+    get(ref(db, `profiles/${uid}`)),
+    get(ref(db, `publicCompletions/${uid}`)),
+  ])
+  const profile = profileSnapshot.val() as Profile | null
+  const username = profile?.username || fallbackUsername.trim()
+  if (!username) return null
+  return {
+    username,
+    createdAt: profile?.createdAt ?? 0,
+    uid,
+    stats: summarizePublicCompletions((completionsSnapshot.val() ?? {}) as PublicCompletionIndex),
+  }
 }
 
 export function watchAdminRole(uid: string, callback: (allowed: boolean) => void, onError?: (error: Error) => void) {
@@ -141,6 +159,50 @@ export function watchLeaderboard(period: Period, key: string, callback: (items: 
     const data = asRecord<Omit<LeaderboardEntry, 'uid'>>(snapshot)
     callback(Object.entries(data).map(([uid, value]) => ({ ...value, uid })).sort((a, b) => a.elapsedMs - b.elapsedMs))
   }, onError)
+}
+
+export function watchCampaignLeaderboard(difficulty: CampaignDifficulty, id: string, callback: (items: CampaignLeaderboardEntry[]) => void, onError?: (error: Error) => void) {
+  return onValue(ref(requireDb(), `campaignLeaderboards/${difficulty}/${id}`), (snapshot) => {
+    const data = asRecord<Omit<CampaignLeaderboardEntry, 'uid'>>(snapshot)
+    callback(Object.entries(data).map(([uid, value]) => ({ ...value, uid })).sort((a, b) => a.elapsedMs - b.elapsedMs))
+  }, onError)
+}
+
+export async function publishClassicCompletionMarkers(uid: string, completions: Record<string, Record<string, Completion>>) {
+  const changes: Record<string, boolean> = {}
+  for (const [period, rows] of Object.entries(completions)) {
+    for (const key of Object.keys(rows ?? {})) changes[`publicCompletions/${uid}/classic/${period}/${key}`] = true
+  }
+  if (Object.keys(changes).length) await update(ref(requireDb()), changes)
+}
+
+export async function publishCampaignCompletionMarkers(
+  uid: string,
+  username: string,
+  completions: Record<string, Record<string, CampaignCompletion>>,
+) {
+  const db = requireDb()
+  const changes: Record<string, boolean> = {}
+  const leaderboardRows: Array<{ path: string; entry: Omit<CampaignLeaderboardEntry, 'uid'> }> = []
+  for (const [difficulty, rows] of Object.entries(completions)) {
+    for (const [id, completion] of Object.entries(rows ?? {})) {
+      changes[`publicCompletions/${uid}/campaign/${difficulty}/${id}`] = true
+      if (['easy', 'medium', 'hard'].includes(difficulty)) {
+        leaderboardRows.push({
+          path: `campaignLeaderboards/${difficulty}/${id}/${uid}`,
+          entry: { username, elapsedMs: completion.elapsedMs, completedAt: completion.completedAt },
+        })
+      }
+    }
+  }
+  if (Object.keys(changes).length) await update(ref(db), changes)
+  await Promise.all(leaderboardRows.map(async ({ path, entry }) => {
+    try {
+      await set(ref(db, path), entry)
+    } catch {
+      // A level may since have been unpublished; its private completion and public profile count remain valid.
+    }
+  }))
 }
 
 export async function saveAdminPuzzle(puzzle: AdminPuzzle, uid: string) {
