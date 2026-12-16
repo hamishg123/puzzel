@@ -419,7 +419,7 @@ function App() {
         <Logo />
         <div className="side-caption">YOUR DAILY BRAIN BREAK</div>
         <nav className="main-nav" aria-label="Main navigation">
-          {navItems.map((item) => <button key={item.key} className={`nav-item ${tab === item.key ? 'active' : ''}`} onClick={() => setTab(item.key)}>
+          {navItems.map((item) => <button key={item.key} className={`nav-item ${tab === item.key ? 'active' : ''}`} aria-current={tab === item.key ? 'page' : undefined} onClick={() => setTab(item.key)}>
             <NavMark kind={item.key} /><span>{item.label}</span>{item.key === 'admin' && <b className="admin-tag">{isDemo ? 'DEMO' : 'LIVE'}</b>}
           </button>)}
         </nav>
