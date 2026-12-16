@@ -34,6 +34,32 @@
         }
       }
     },
+    "campaigns": {
+      ".read": true,
+      "$difficulty": {
+        ".read": true,
+        "$campaignId": {
+          ".write": "auth != null && root.child('admins').child(auth.uid).val() == true"
+        }
+      }
+    },
+    "campaignAnswers": {
+      "$difficulty": {
+        "$campaignId": {
+          ".read": "auth != null && root.child('admins').child(auth.uid).val() == true",
+          ".write": "auth != null && root.child('admins').child(auth.uid).val() == true"
+        }
+      }
+    },
+    "adminCampaigns": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).val() == true",
+      "$difficulty": {
+        "$campaignId": {
+          ".read": "auth != null && root.child('admins').child(auth.uid).val() == true",
+          ".write": "auth != null && root.child('admins').child(auth.uid).val() == true"
+        }
+      }
+    },
     "profiles": {
       "$uid": {
         ".read": "auth != null && (auth.uid == $uid || root.child('admins').child(auth.uid).val() == true)",
@@ -48,6 +74,21 @@
       "$name": {
         ".read": true,
         ".write": "auth != null && ((newData.exists() && newData.val() == auth.uid && (!data.exists() || data.val() == auth.uid)) || (!newData.exists() && data.val() == auth.uid))"
+      }
+    },
+    "campaignSubmissions": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        "$difficulty": {
+          "$campaignId": {
+            ".write": "auth != null && auth.uid == $uid && !data.exists() && newData.exists() && root.child('campaigns').child($difficulty).child($campaignId).child('published').val() == true && newData.child('answer').isString() && newData.child('answer').val() == root.child('campaignAnswers').child($difficulty).child($campaignId).val() && (root.child('campaigns').child($difficulty).child($campaignId).child('previousId').val() == '' || root.child('campaignSubmissions').child($uid).child($difficulty).child(root.child('campaigns').child($difficulty).child($campaignId).child('previousId').val()).exists()) && newData.child('elapsedMs').isNumber() && newData.child('elapsedMs').val() >= 0 && newData.child('elapsedMs').val() <= 604800000 && newData.child('completedAt').isNumber() && newData.child('completedAt').val() <= now && newData.child('completedAt').val() > now - 30000",
+            ".validate": "newData.hasChildren(['answer', 'elapsedMs', 'completedAt'])",
+            "answer": { ".validate": "newData.isString()" },
+            "elapsedMs": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 604800000" },
+            "completedAt": { ".validate": "newData.isNumber() && newData.val() <= now && newData.val() > now - 30000" },
+            "$other": { ".validate": false }
+          }
+        }
       }
     },
     "submissions": {

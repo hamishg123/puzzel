@@ -17,8 +17,9 @@ import {
   type DataSnapshot,
 } from 'firebase/database'
 import { auth, database } from './firebase'
+import { campaignPreviousId, campaignPuzzleId } from './campaign-utils'
 import { isValidPeriodKey, normalizeAnswer } from './puzzle-utils'
-import type { AdminPuzzle, Completion, LeaderboardEntry, Period, Profile, Puzzle } from '../types'
+import type { AdminCampaignPuzzle, AdminPuzzle, CampaignCompletion, CampaignDifficulty, CampaignPuzzle, Completion, LeaderboardEntry, Period, Profile, Puzzle } from '../types'
 
 function requireDb() {
   if (!database) throw new Error('Firebase is not configured yet.')
@@ -108,6 +109,29 @@ export function watchAdminPuzzles(callback: (puzzles: AdminPuzzle[]) => void, on
   }, onError)
 }
 
+export function watchCampaignPuzzles(callback: (puzzles: CampaignPuzzle[]) => void, onError?: (error: Error) => void) {
+  return onValue(ref(requireDb(), 'campaigns'), (snapshot) => {
+    const grouped = asRecord<Record<string, Omit<CampaignPuzzle, 'id' | 'difficulty'>>>(snapshot)
+    const rows = Object.entries(grouped).flatMap(([difficulty, values]) =>
+      Object.entries(values ?? {}).map(([key, value]) => ({ ...value, id: key, difficulty: difficulty as CampaignDifficulty })),
+    )
+    callback(rows.filter((puzzle) => puzzle.published).sort((a, b) => a.difficulty.localeCompare(b.difficulty) || a.order - b.order))
+  }, onError)
+}
+
+export function watchAdminCampaignPuzzles(callback: (puzzles: AdminCampaignPuzzle[]) => void, onError?: (error: Error) => void) {
+  return onValue(ref(requireDb(), 'adminCampaigns'), (snapshot) => {
+    const grouped = asRecord<Record<string, Omit<AdminCampaignPuzzle, 'id' | 'difficulty'>>>(snapshot)
+    callback(Object.entries(grouped).flatMap(([difficulty, values]) =>
+      Object.entries(values ?? {}).map(([key, value]) => ({ ...value, id: key, difficulty: difficulty as CampaignDifficulty })),
+    ))
+  }, onError)
+}
+
+export function watchCampaignCompletions(uid: string, callback: (items: Record<string, Record<string, CampaignCompletion>>) => void, onError?: (error: Error) => void) {
+  return onValue(ref(requireDb(), `campaignSubmissions/${uid}`), (snapshot) => callback((snapshot.val() ?? {}) as Record<string, Record<string, CampaignCompletion>>), onError)
+}
+
 export function watchCompletions(uid: string, callback: (items: Record<string, Record<string, Completion>>) => void, onError?: (error: Error) => void) {
   return onValue(ref(requireDb(), `submissions/${uid}`), (snapshot) => callback((snapshot.val() ?? {}) as Record<string, Record<string, Completion>>), onError)
 }
@@ -129,6 +153,25 @@ export async function saveAdminPuzzle(puzzle: AdminPuzzle, uid: string) {
     [`adminPuzzles/${puzzle.period}/${key}`]: cleanPuzzle,
     [`answers/${puzzle.period}/${key}`]: normalizeAnswer(answer),
     [`puzzles/${puzzle.period}/${key}`]: puzzle.published ? publicPuzzle : null,
+  }
+  await update(ref(db), changes)
+}
+
+export async function saveAdminCampaignPuzzle(puzzle: AdminCampaignPuzzle, uid: string) {
+  const db = requireDb()
+  const id = campaignPuzzleId(puzzle.order)
+  const cleanPuzzle: AdminCampaignPuzzle = {
+    ...puzzle,
+    id,
+    previousId: campaignPreviousId(puzzle.order),
+    updatedAt: Date.now(),
+    createdBy: uid,
+  }
+  const { answer, ...publicPuzzle } = cleanPuzzle
+  const changes: Record<string, unknown> = {
+    [`adminCampaigns/${puzzle.difficulty}/${id}`]: cleanPuzzle,
+    [`campaignAnswers/${puzzle.difficulty}/${id}`]: normalizeAnswer(answer),
+    [`campaigns/${puzzle.difficulty}/${id}`]: puzzle.published ? publicPuzzle : null,
   }
   await update(ref(db), changes)
 }
@@ -156,4 +199,16 @@ export async function submitCorrectAnswer(
     completedAt: saved.completedAt,
   })
   return saved
+}
+
+export async function submitCampaignAnswer(uid: string, difficulty: CampaignDifficulty, id: string, answer: string, elapsedMs: number): Promise<CampaignCompletion> {
+  const db = requireDb()
+  const safeElapsed = Math.max(0, Math.min(Math.round(elapsedMs), 604_800_000))
+  const submissionPath = `campaignSubmissions/${uid}/${difficulty}/${id}`
+  await set(ref(db, submissionPath), {
+    answer: normalizeAnswer(answer),
+    elapsedMs: safeElapsed,
+    completedAt: serverTimestamp(),
+  })
+  return (await get(ref(db, submissionPath))).val() as CampaignCompletion
 }

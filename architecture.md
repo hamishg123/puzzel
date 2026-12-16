@@ -3,14 +3,15 @@
 ## Product architecture
 Puzzel is a Vite + React + TypeScript static single-page application. Firebase's browser SDK connects directly to Firebase Authentication and Realtime Database; no Manus backend or database is used. Firebase project values are injected at build time with `VITE_FIREBASE_*` variables. The project can also run in explicit local demo mode while those values are absent.
 
-Realtime Database separates public content (`/puzzles/{period}/{periodKey}`), protected answer keys (`/answers/{period}/{periodKey}`), owner-only administration drafts (`/adminPuzzles/...`), private player records (`/submissions/{uid}/...` and `/profiles/{uid}`), and public rankings (`/leaderboards/{period}/{periodKey}/{uid}`). `/admins/{uid}` is provisioned manually by the owner and is immutable from the browser. `database.rules.json` is the actual security boundary; UI role checks only control navigation. Player submissions are rules-checked against hidden answer records. Static client scoring remains vulnerable to users falsifying elapsed time, a limitation made clear in setup documentation.
+Realtime Database separates public daily/weekly/monthly content (`/puzzles/{period}/{periodKey}`), protected answer keys (`/answers/{period}/{periodKey}`), owner-only drafts (`/adminPuzzles/...`), and private player records (`/submissions/{uid}/...`, `/profiles/{uid}`). Campaign content is public at `/campaigns/{difficulty}/{levelId}`; admin drafts and answer keys are protected at `/adminCampaigns/...` and `/campaignAnswers/...`; private campaign solves are at `/campaignSubmissions/{uid}/{difficulty}/{levelId}`. Campaign rules validate both the hidden answer and the published prior level's completion. `/admins/{uid}` is provisioned manually by the owner and is immutable from the browser. `database.rules.json` is the actual security boundary; UI role checks only control navigation. Static client timing remains vulnerable to falsification, a limitation made clear in setup documentation.
 
 Puzzle HTML is stored as authored and sanitized with DOMPurify whenever rendered. Script/style/iframe execution is not supported. A Firebase-free demo data adapter preserves demo edits and completions only in the current browser's local storage.
 
 ## Structure
-- `src/App.tsx`: main app shell, authentication, puzzle play, leaderboard, account and admin views.
+- `src/App.tsx`: main app shell, authentication, daily puzzle play, leaderboard, account and admin views.
+- `src/CampaignPage.tsx` and `src/CampaignAdminPanel.tsx`: player campaign progression and admin campaign-level editor.
 - `src/lib/firebase.ts`: Firebase initialization and data-access functions.
-- `src/lib/puzzle-utils.ts`: period identifiers, answer normalization, and local demo data helpers.
+- `src/lib/puzzle-utils.ts` and `src/lib/campaign-utils.ts`: period identifiers, campaign ordering/unlock logic, and answer normalization.
 - `src/styles.css`: responsive Electric Grid theme.
 - `database.rules.json`: deployable Realtime Database access controls.
 - `README.md`, `.env.example`: setup, admin bootstrap, and deployment notes.

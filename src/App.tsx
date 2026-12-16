@@ -1,41 +1,60 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import DOMPurify from 'dompurify'
 import type { User } from 'firebase/auth'
+import CampaignAdminPanel from './CampaignAdminPanel'
+import CampaignPage from './CampaignPage'
 import {
   claimUsername,
   logOut,
   readProfile,
   register,
+  saveAdminCampaignPuzzle,
   saveAdminPuzzle,
   signIn,
+  submitCampaignAnswer,
   submitCorrectAnswer,
+  watchAdminCampaignPuzzles,
   watchAdminPuzzles,
   watchAdminRole,
   watchAuth,
+  watchCampaignCompletions,
+  watchCampaignPuzzles,
   watchCompletions,
   watchLeaderboard,
   watchPuzzles,
 } from './lib/firebase-data'
 import { firebaseConfigured } from './lib/firebase'
 import { formatDate, formatElapsed, isValidPeriodKey, makeDemoPuzzles, normalizeAnswer, periodKey } from './lib/puzzle-utils'
-import { PERIOD_LABELS, PERIODS, type AdminPuzzle, type Completion, type LeaderboardEntry, type Period, type Profile, type Puzzle } from './types'
+import { PERIOD_LABELS, PERIODS, type AdminCampaignPuzzle, type AdminPuzzle, type CampaignCompletion, type CampaignPuzzle, type Completion, type LeaderboardEntry, type Period, type Profile, type Puzzle } from './types'
 
 const STORE_KEY = 'puzzel-demo-v1'
-type DemoState = { puzzles: AdminPuzzle[]; completions: Record<string, Completion> }
-type Tab = 'play' | 'leaderboard' | 'account' | 'admin'
+type DemoState = {
+  puzzles: AdminPuzzle[]
+  completions: Record<string, Completion>
+  campaignPuzzles: AdminCampaignPuzzle[]
+  campaignCompletions: Record<string, Record<string, CampaignCompletion>>
+}
+type Tab = 'play' | 'campaign' | 'leaderboard' | 'account' | 'admin'
 
 function makeInitialDemo(): DemoState {
   const puzzles = makeDemoPuzzles().map((puzzle, index) => ({
     ...puzzle,
     answer: ['24', 'o', 'oak'][index],
   }))
-  return { puzzles, completions: {} }
+  return { puzzles, completions: {}, campaignPuzzles: [], campaignCompletions: {} }
 }
 
 function readDemo(): DemoState {
   try {
-    const parsed = JSON.parse(localStorage.getItem(STORE_KEY) ?? 'null') as DemoState | null
-    if (parsed && Array.isArray(parsed.puzzles) && parsed.puzzles.length) return parsed
+    const parsed = JSON.parse(localStorage.getItem(STORE_KEY) ?? 'null') as Partial<DemoState> | null
+    if (parsed && Array.isArray(parsed.puzzles) && parsed.puzzles.length) {
+      return {
+        puzzles: parsed.puzzles,
+        completions: parsed.completions ?? {},
+        campaignPuzzles: parsed.campaignPuzzles ?? [],
+        campaignCompletions: parsed.campaignCompletions ?? {},
+      }
+    }
   } catch {
     // Start a clean local preview if demo storage is unavailable or malformed.
   }
@@ -55,6 +74,7 @@ function displayError(error: unknown): string {
 function NavMark({ kind }: { kind: Tab }) {
   const shapes: Record<Tab, string> = {
     play: 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z',
+    campaign: 'M4 5h4l2 4h4l2 4h4 M4 19h4l2-4h4l2-4h4 M4 5v14',
     leaderboard: 'M5 19V11h3v8z M10.5 19V5h3v14z M16 19v-9h3v9z',
     account: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4.5 21a7.5 7.5 0 0 1 15 0z',
     admin: 'M4 5h16v3H4z M4 10.5h10v3H4z M4 16h16v3H4z',
@@ -74,6 +94,9 @@ function App() {
   const [isAdmin, setIsAdmin] = useState(false)
   const [adminPuzzles, setAdminPuzzles] = useState<AdminPuzzle[]>(isDemo ? demo.puzzles : [])
   const [puzzles, setPuzzles] = useState<Puzzle[]>(isDemo ? demo.puzzles : [])
+  const [campaignPuzzles, setCampaignPuzzles] = useState<CampaignPuzzle[]>(isDemo ? demo.campaignPuzzles : [])
+  const [adminCampaignPuzzles, setAdminCampaignPuzzles] = useState<AdminCampaignPuzzle[]>(isDemo ? demo.campaignPuzzles : [])
+  const [campaignCompletions, setCampaignCompletions] = useState<Record<string, Record<string, CampaignCompletion>>>(isDemo ? demo.campaignCompletions : {})
   const [completions, setCompletions] = useState<Array<{ period: Period; key: string; completion: Completion }>>([])
   const [tab, setTab] = useState<Tab>('play')
   const [activePeriod, setActivePeriod] = useState<Period>('daily')
@@ -90,6 +113,8 @@ function App() {
       localStorage.setItem(STORE_KEY, JSON.stringify(demo))
       setPuzzles(demo.puzzles)
       setAdminPuzzles(demo.puzzles)
+      setCampaignPuzzles(demo.campaignPuzzles)
+      setAdminCampaignPuzzles(demo.campaignPuzzles)
       return
     }
     return watchPuzzles(setPuzzles, (error) => setNotice(`Firebase setup needed: ${displayError(error)}`))
@@ -104,6 +129,7 @@ function App() {
     if (isDemo) {
       setProfile({ username: 'guest', createdAt: Date.now() })
       setIsAdmin(true)
+      setCampaignCompletions(demo.campaignCompletions)
       setCompletions(Object.entries(demo.completions).map(([compound, completion]) => {
         const [period, ...keyParts] = compound.split('/')
         return { period: period as Period, key: keyParts.join('/'), completion }
@@ -113,6 +139,7 @@ function App() {
     setProfile(null)
     setIsAdmin(false)
     setCompletions([])
+    setCampaignCompletions({})
     if (!user) return
     let active = true
     readProfile(user.uid).then(async (value) => {
@@ -132,17 +159,34 @@ function App() {
       )
       setCompletions(rows)
     }, (error) => setNotice(`Firebase progress lookup failed: ${displayError(error)}`))
+    const stopCampaignCompletions = watchCampaignCompletions(user.uid, setCampaignCompletions, (error) => setNotice(`Campaign progress lookup failed: ${displayError(error)}`))
     return () => {
       active = false
       stopRole()
       stopCompletions()
+      stopCampaignCompletions()
     }
-  }, [demo.completions, isDemo, user])
+  }, [demo.campaignCompletions, demo.completions, isDemo, user])
 
   useEffect(() => {
     if (isDemo || !user || !isAdmin) return
-    return watchAdminPuzzles((rows) => setAdminPuzzles(rows), (error) => setNotice(`Admin records unavailable: ${displayError(error)}`))
+    const stopPuzzles = watchAdminPuzzles((rows) => setAdminPuzzles(rows), (error) => setNotice(`Admin records unavailable: ${displayError(error)}`))
+    const stopCampaign = watchAdminCampaignPuzzles((rows) => setAdminCampaignPuzzles(rows), (error) => setNotice(`Campaign admin records unavailable: ${displayError(error)}`))
+    return () => { stopPuzzles(); stopCampaign() }
   }, [isAdmin, isDemo, user])
+
+  useEffect(() => {
+    if (isDemo) {
+      setCampaignPuzzles(demo.campaignPuzzles)
+      return
+    }
+    return watchCampaignPuzzles(setCampaignPuzzles, (error) => {
+      const reason = error.message.includes('PERMISSION_DENIED') || error.message.includes('permission_denied')
+        ? 'publish the updated database.rules.json in Firebase Console.'
+        : displayError(error)
+      setNotice(`Campaign puzzles unavailable: ${reason}`)
+    })
+  }, [demo.campaignPuzzles, isDemo])
 
   const currentKey = periodKey(activePeriod)
   const currentPuzzle = useMemo(() => {
@@ -248,6 +292,40 @@ function App() {
     }
   }
 
+  async function handleSaveCampaignPuzzle(puzzle: AdminCampaignPuzzle) {
+    if (isDemo) {
+      const nextPuzzles = [...demo.campaignPuzzles.filter((item) => !(item.difficulty === puzzle.difficulty && item.id === puzzle.id)), puzzle]
+      setDemo({ ...demo, campaignPuzzles: nextPuzzles })
+      setNotice(puzzle.published ? 'Campaign level published in this browser’s demo data.' : 'Campaign draft saved in this browser’s demo data.')
+    } else if (user) {
+      try {
+        await saveAdminCampaignPuzzle(puzzle, user.uid)
+        setNotice(puzzle.published ? 'Campaign level published.' : 'Campaign draft saved.')
+      } catch (error) {
+        setNotice(displayError(error))
+        throw error
+      }
+    }
+  }
+
+  async function handleCampaignSubmit(puzzle: CampaignPuzzle, submittedAnswer: string, elapsedMs: number): Promise<CampaignCompletion> {
+    if (isDemo) {
+      const stored = demo.campaignPuzzles.find((item) => item.difficulty === puzzle.difficulty && item.id === puzzle.id)
+      if (!stored || normalizeAnswer(submittedAnswer) !== normalizeAnswer(stored.answer)) throw new Error('Not quite. Give it another look.')
+      const completion: CampaignCompletion = { answer: normalizeAnswer(submittedAnswer), elapsedMs, completedAt: Date.now() }
+      setDemo({
+        ...demo,
+        campaignCompletions: {
+          ...demo.campaignCompletions,
+          [puzzle.difficulty]: { ...(demo.campaignCompletions[puzzle.difficulty] ?? {}), [puzzle.id]: completion },
+        },
+      })
+      return completion
+    }
+    if (!user) throw new Error('Sign in to save campaign progress.')
+    return submitCampaignAnswer(user.uid, puzzle.difficulty, puzzle.id, submittedAnswer, elapsedMs)
+  }
+
   async function signOutUser() {
     await logOut()
     setTab('play')
@@ -256,6 +334,7 @@ function App() {
 
   const navItems: Array<{ key: Tab; label: string }> = [
     { key: 'play', label: 'Play' },
+    { key: 'campaign', label: 'Campaign' },
     { key: 'leaderboard', label: 'Leaderboards' },
     { key: 'account', label: 'My stats' },
     ...(isAdmin ? [{ key: 'admin' as const, label: 'Admin' }] : []),
@@ -291,12 +370,33 @@ function App() {
             </section> : <div className="empty-puzzle"><div className="empty-puzzle-mark">✳</div><div><h2>No {PERIOD_LABELS[activePeriod].toLowerCase()} puzzle just yet.</h2><p>Check back soon. The next challenge is being set.</p>{isAdmin && <button className="button button-dark" onClick={() => setTab('admin')}>Create this puzzle ↗</button>}</div></div>}
           </>}
 
+          {tab === 'campaign' && <CampaignPage
+            puzzles={campaignPuzzles}
+            completions={campaignCompletions}
+            isDemo={isDemo}
+            isAdmin={isAdmin}
+            user={user}
+            onRequireAuth={() => { setAuthMode('signin'); setShowAuth(true); setNotice('Sign in to save campaign progress.') }}
+            onOpenAdmin={() => setTab('admin')}
+            onSubmit={handleCampaignSubmit}
+          />}
+
           {tab === 'leaderboard' && <section className="subpage"><div className="eyebrow">THE PEOPLE WHO GOT THERE FIRST</div><h1>Scoreboard<span className="brand-dot">.</span></h1><p className="heading-copy">Three clocks. Three ways to climb.</p><div className="period-switch board-switch">{PERIODS.map((period, index) => <button key={period} className={`period-option ${activePeriod === period ? 'selected' : ''}`} onClick={() => setActivePeriod(period)}><span className="period-num">0{index + 1}</span><span>{PERIOD_LABELS[period]}</span><span className="period-key">{periodKey(period)}</span></button>)}</div><div className="board-panel"><div className="board-title"><span>{activePeriod.toUpperCase()} / {currentPuzzle?.periodKey || currentKey}</span><b>{leaderboard.length} {leaderboard.length === 1 ? 'SOLVE' : 'SOLVES'}</b></div><div className="board-header"><span>RANK</span><span>PLAYER</span><span>TIME</span></div>{leaderboard.length ? leaderboard.map((entry, index) => <div className={`board-row ${entry.uid === user?.uid || (isDemo && entry.uid === 'demo-guest') ? 'mine' : ''}`} key={entry.uid}><span className={`board-rank rank-${index + 1}`}>{String(index + 1).padStart(2, '0')}</span><span className="board-person"><i>{entry.username.slice(0, 1).toUpperCase()}</i><b>{entry.username}{entry.uid === user?.uid || (isDemo && entry.uid === 'demo-guest') ? <small>YOU</small> : null}</b></span><strong>{formatElapsed(entry.elapsedMs)}</strong></div>) : <div className="board-empty"><span>↗</span><b>It’s a clean slate.</b><p>Solve the puzzle to set the first time.</p><button className="button button-lime" onClick={() => setTab('play')}>Back to the puzzle ↗</button></div>}<div className="board-footnote">TIMES ARE SHOWN IN MINUTES : SECONDS <span>KEEP IT FUN. PLAY FAIR.</span></div></div></section>}
 
           {tab === 'account' && <section className="subpage account-page"><div className="eyebrow">YOUR PERSONAL PUZZLE LOG</div><h1>Your stats<span className="brand-dot">.</span></h1><p className="heading-copy">Every finished puzzle is a small win worth keeping.</p><div className="account-hero"><div className="account-avatar">{username.slice(0, 1).toUpperCase()}</div><div><span className="account-label">PLAYER PROFILE</span><h2>{username}</h2><p>{isDemo ? 'Local preview account · this browser only' : user?.email}</p></div><div className="account-hero-score"><span>COMPLETED</span><b>{String(completionCount).padStart(2, '0')}</b></div></div><div className="stats-grid"><div className="stat-card"><span>TOTAL SOLVES</span><b>{completionCount}</b><small>Across all puzzle modes</small></div><div className="stat-card"><span>MODES EXPLORED</span><b>{solvedPeriods}<i> / 3</i></b><small>Daily, weekly, monthly</small></div><div className="stat-card"><span>BEST RECENT TIME</span><b>{completions.length ? formatElapsed(Math.min(...completions.map((row) => row.completion.elapsedMs))) : '—'}</b><small>Your quickest recorded solve</small></div></div><div className="history-panel"><div className="history-head"><span>COMPLETION HISTORY</span><b>{completionCount} RECORDS</b></div>{completions.length ? [...completions].sort((a, b) => b.completion.completedAt - a.completion.completedAt).map((row) => <div className="history-row" key={`${row.period}/${row.key}`}><span className="history-check">✓</span><span><b>{PERIOD_LABELS[row.period]} puzzle</b><small>{row.key}</small></span><strong>{formatElapsed(row.completion.elapsedMs)}</strong></div>) : <div className="history-empty"><span>NO SOLVES YET</span><p>Your first completion will show up here.</p><button className="button button-dark" onClick={() => setTab('play')}>Find a puzzle ↗</button></div>}</div>{!isDemo && user && <button className="button button-quiet account-signout" onClick={signOutUser}>Sign out of Puzzel</button>}</section>}
 
-          {tab === 'admin' && <div className="admin-summary" aria-label="Puzzle publishing overview"><div><span>PUZZLES MANAGED</span><b>{adminPuzzles.length}</b></div><div><span>PUBLISHED</span><b>{adminPuzzles.filter((puzzle) => puzzle.published).length}</b></div><div><span>DRAFTS</span><b>{adminPuzzles.filter((puzzle) => !puzzle.published).length}</b></div><div><span>CADENCES COVERED</span><b>{new Set(adminPuzzles.map((puzzle) => puzzle.period)).size}<i> / 03</i></b></div></div>}
-          {tab === 'admin' && <AdminPanel puzzles={adminPuzzles} onSave={handleSavePuzzle} onNotice={setNotice} isDemo={isDemo} user={user} />}
+          {tab === 'account' && <section className="campaign-account-history" aria-label="Campaign completion history">
+            <div className="history-panel">
+              <div className="history-head"><span>CAMPAIGN LEVELS</span><b>{Object.values(campaignCompletions).reduce((total, levels) => total + Object.keys(levels ?? {}).length, 0)} SOLVED</b></div>
+              {Object.entries(campaignCompletions).flatMap(([difficulty, levels]) => Object.entries(levels ?? {}).map(([key, completion]) => ({ difficulty, key, completion }))).sort((a, b) => b.completion.completedAt - a.completion.completedAt).map(({ difficulty, key, completion }) => {
+                const puzzle = campaignPuzzles.find((item) => item.difficulty === difficulty && item.id === key)
+                return <div className="history-row" key={`campaign/${difficulty}/${key}`}><span className="history-check">✓</span><span><b>{difficulty.toUpperCase()} · {puzzle?.title || `Level ${key}`}</b><small>CAMPAIGN LEVEL {key}</small></span><strong>{formatElapsed(completion.elapsedMs)}</strong></div>
+              })}
+              {!Object.values(campaignCompletions).some((levels) => Object.keys(levels ?? {}).length > 0) && <div className="history-empty"><span>NO CAMPAIGN LEVELS YET</span><p>Completed levels in each difficulty will be recorded here.</p><button className="button button-dark" onClick={() => setTab('campaign')}>Open campaign ↗</button></div>}
+            </div>
+          </section>}
+
+          {tab === 'admin' && <AdminPanel puzzles={adminPuzzles} onSave={handleSavePuzzle} campaigns={adminCampaignPuzzles} onSaveCampaign={handleSaveCampaignPuzzle} onNotice={setNotice} isDemo={isDemo} user={user} />}
         </div>
         <footer className="main-footer"><span>PUZZEL <i>©</i> 2026</span><span>ONE PUZZLE. ONE CLEAN SOLVE.</span><span>{isDemo ? 'LOCAL DEMO' : 'FIREBASE CONNECTED'}</span></footer>
       </main>
@@ -307,7 +407,30 @@ function App() {
   )
 }
 
-function AdminPanel({ puzzles, onSave, onNotice, isDemo, user }: { puzzles: AdminPuzzle[]; onSave: (puzzle: AdminPuzzle) => Promise<void>; onNotice: (message: string) => void; isDemo: boolean; user: User | null }) {
+function AdminPanel({ puzzles, onSave, campaigns, onSaveCampaign, onNotice, isDemo, user }: {
+  puzzles: AdminPuzzle[]
+  onSave: (puzzle: AdminPuzzle) => Promise<void>
+  campaigns: AdminCampaignPuzzle[]
+  onSaveCampaign: (puzzle: AdminCampaignPuzzle) => Promise<void>
+  onNotice: (message: string) => void
+  isDemo: boolean
+  user: User | null
+}) {
+  const [section, setSection] = useState<'classic' | 'campaign'>('classic')
+  if (!isDemo && !user) return <section className="subpage admin-lock"><div className="lock-icon">⌑</div><div className="eyebrow">ADMINISTRATION LOCKED</div><h1>Sign in first<span className="brand-dot">.</span></h1><p>Sign in with an account that has been granted admin access in Firebase.</p></section>
+  return <div className="admin-workspace">
+    <div className="admin-mode-switch" role="tablist" aria-label="Admin tools">
+      <button type="button" role="tab" aria-selected={section === 'classic'} className={section === 'classic' ? 'selected' : ''} onClick={() => setSection('classic')}>Daily / weekly / monthly</button>
+      <button type="button" role="tab" aria-selected={section === 'campaign'} className={section === 'campaign' ? 'selected' : ''} onClick={() => setSection('campaign')}>Campaign levels</button>
+    </div>
+    {section === 'classic' ? <>
+      <div className="admin-summary" aria-label="Puzzle publishing overview"><div><span>PUZZLES MANAGED</span><b>{puzzles.length}</b></div><div><span>PUBLISHED</span><b>{puzzles.filter((puzzle) => puzzle.published).length}</b></div><div><span>DRAFTS</span><b>{puzzles.filter((puzzle) => !puzzle.published).length}</b></div><div><span>CADENCES COVERED</span><b>{new Set(puzzles.map((puzzle) => puzzle.period)).size}<i> / 03</i></b></div></div>
+      <ClassicAdminPanel puzzles={puzzles} onSave={onSave} onNotice={onNotice} isDemo={isDemo} user={user} />
+    </> : <CampaignAdminPanel puzzles={campaigns} onSave={onSaveCampaign} onNotice={onNotice} isDemo={isDemo} />}
+  </div>
+}
+
+function ClassicAdminPanel({ puzzles, onSave, onNotice, isDemo, user }: { puzzles: AdminPuzzle[]; onSave: (puzzle: AdminPuzzle) => Promise<void>; onNotice: (message: string) => void; isDemo: boolean; user: User | null }) {
   const initialForm = (): AdminPuzzle => ({
     id: periodKey('daily'), period: 'daily', periodKey: periodKey('daily'), title: '', html: '<p class="prompt-kicker">YOUR CATEGORY</p><h2>Write the puzzle prompt.</h2><p>Add the question text that players will see.</p>', answer: '', published: false, updatedAt: Date.now(),
   })

@@ -1,0 +1,133 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import DOMPurify from 'dompurify'
+import type { User } from 'firebase/auth'
+import { campaignLevelState } from './lib/campaign-utils'
+import { formatElapsed } from './lib/puzzle-utils'
+import { CAMPAIGN_DIFFICULTIES, CAMPAIGN_DIFFICULTY_LABELS, type CampaignCompletion, type CampaignDifficulty, type CampaignPuzzle } from './types'
+
+const difficultyDescriptions: Record<CampaignDifficulty, string> = {
+  easy: 'Warm-up puzzles to get you into the flow.',
+  medium: 'A little more pattern-spotting and patience.',
+  hard: 'The toughest problems in the Puzzel room.',
+}
+
+const difficultyNumbers: Record<CampaignDifficulty, string> = { easy: '01', medium: '02', hard: '03' }
+
+type CampaignPageProps = {
+  puzzles: CampaignPuzzle[]
+  completions: Record<string, Record<string, CampaignCompletion>>
+  isDemo: boolean
+  isAdmin: boolean
+  user: User | null
+  onRequireAuth: () => void
+  onOpenAdmin: () => void
+  onSubmit: (puzzle: CampaignPuzzle, answer: string, elapsedMs: number) => Promise<CampaignCompletion>
+}
+
+export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, user, onRequireAuth, onOpenAdmin, onSubmit }: CampaignPageProps) {
+  const [difficulty, setDifficulty] = useState<CampaignDifficulty>('easy')
+  const [selectedId, setSelectedId] = useState('')
+  const [answer, setAnswer] = useState('')
+  const [submitError, setSubmitError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [localCompletions, setLocalCompletions] = useState<Record<string, Record<string, CampaignCompletion>>>({})
+  const startedAt = useRef(performance.now())
+
+  const levels = useMemo(() => puzzles
+    .filter((puzzle) => puzzle.difficulty === difficulty && puzzle.published)
+    .sort((a, b) => a.order - b.order), [difficulty, puzzles])
+  const completedForDifficulty = { ...(completions[difficulty] ?? {}), ...(localCompletions[difficulty] ?? {}) }
+  const completedIds = new Set(Object.keys(completedForDifficulty))
+  const levelsWithState = levels.map((puzzle) => ({ puzzle, state: campaignLevelState(puzzle, completedIds) }))
+  const selected = levelsWithState.find(({ puzzle, state }) => puzzle.id === selectedId && state !== 'locked')?.puzzle
+    ?? levelsWithState.find(({ state }) => state === 'available')?.puzzle
+    ?? [...levelsWithState].reverse().find(({ state }) => state === 'completed')?.puzzle
+    ?? null
+  const selectedState = selected ? campaignLevelState(selected, completedIds) : null
+  const completedCount = levelsWithState.filter(({ state }) => state === 'completed').length
+
+  useEffect(() => {
+    setAnswer('')
+    setSubmitError('')
+    startedAt.current = performance.now()
+  }, [difficulty, selected?.id])
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!selected || selectedState !== 'available' || !answer.trim()) return
+    if (!isDemo && !user) {
+      onRequireAuth()
+      return
+    }
+    setBusy(true)
+    setSubmitError('')
+    const elapsedMs = Math.max(1000, Math.round(performance.now() - startedAt.current))
+    try {
+      const completion = await onSubmit(selected, answer, elapsedMs)
+      setLocalCompletions((current) => ({
+        ...current,
+        [difficulty]: { ...(current[difficulty] ?? {}), [selected.id]: completion },
+      }))
+      setAnswer('')
+    } catch (error) {
+      const message = error instanceof Error ? error.message : ''
+      setSubmitError(message.includes('PERMISSION_DENIED') || message.includes('permission_denied')
+        ? 'That answer was not accepted, or the latest Firebase campaign rules still need to be published.'
+        : message || 'That answer was not accepted. Give it another try.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <section className="subpage campaign-page">
+    <div className="eyebrow">THREE PATHS. ONE LEVEL AT A TIME.</div>
+    <h1>Campaign<span className="brand-dot">.</span></h1>
+    <p className="heading-copy">Choose a difficulty and work through its levels in order. Solving a level opens the next one.</p>
+
+    <div className="campaign-difficulties" aria-label="Campaign difficulty">
+      {CAMPAIGN_DIFFICULTIES.map((item) => {
+        const count = puzzles.filter((puzzle) => puzzle.difficulty === item && puzzle.published).length
+        const done = Object.keys({ ...(completions[item] ?? {}), ...(localCompletions[item] ?? {}) }).length
+        return <button key={item} className={`campaign-difficulty ${difficulty === item ? 'selected' : ''} difficulty-${item}`} onClick={() => { setDifficulty(item); setSelectedId('') }} aria-pressed={difficulty === item}>
+          <span className="difficulty-index">{difficultyNumbers[item]}</span>
+          <b>{CAMPAIGN_DIFFICULTY_LABELS[item]}</b>
+          <small>{difficultyDescriptions[item]}</small>
+          <span className="difficulty-progress">{done} / {count} SOLVED</span>
+        </button>
+      })}
+    </div>
+
+    <div className="campaign-workspace">
+      <aside className="campaign-path" aria-label={`${CAMPAIGN_DIFFICULTY_LABELS[difficulty]} campaign levels`}>
+        <div className="campaign-path-head"><div><span className="eyebrow">YOUR ROUTE</span><b>{CAMPAIGN_DIFFICULTY_LABELS[difficulty]} path</b></div><span>{completedCount}/{levels.length}</span></div>
+        <div className="campaign-progress-track"><span style={{ width: `${levels.length ? completedCount / levels.length * 100 : 0}%` }} /></div>
+        {levels.length ? <div className="campaign-level-list">
+          {levelsWithState.map(({ puzzle, state }) => <button key={puzzle.id} className={`campaign-level ${state} ${selected?.id === puzzle.id ? 'current' : ''}`} disabled={state === 'locked'} onClick={() => { setSelectedId(puzzle.id); setSubmitError('') }} aria-label={`Level ${puzzle.order}: ${puzzle.title}, ${state}`}>
+            <span className="campaign-level-number">{String(puzzle.order).padStart(2, '0')}</span>
+            <span className="campaign-level-copy"><b>{puzzle.title}</b><small>{state === 'completed' ? `SOLVED · ${formatElapsed(completedForDifficulty[puzzle.id].elapsedMs)}` : state === 'available' ? 'READY TO PLAY' : 'LOCKED · SOLVE THE LEVEL BEFORE'}</small></span>
+            <span className="campaign-level-mark" aria-hidden="true">{state === 'completed' ? '✓' : state === 'locked' ? '⌑' : '↗'}</span>
+          </button>)}
+        </div> : <div className="campaign-empty-path"><b>No {CAMPAIGN_DIFFICULTY_LABELS[difficulty].toLowerCase()} levels yet.</b><p>New levels will appear here as soon as they’re published.</p>{isAdmin && <button className="button button-dark" onClick={onOpenAdmin}>Add campaign levels ↗</button>}</div>}
+        {levels.length > 0 && completedCount === levels.length && <div className="campaign-finished-note">All published levels complete. More are on the way.</div>}
+      </aside>
+
+      <article className="campaign-challenge">
+        {selected ? <>
+          <div className="puzzle-topline"><span className="puzzle-category"><i /> {CAMPAIGN_DIFFICULTY_LABELS[difficulty].toUpperCase()} CAMPAIGN</span><span className="puzzle-id">LEVEL {String(selected.order).padStart(2, '0')}</span></div>
+          <div className="puzzle-content">
+            <div className="puzzle-number">{String(selected.order).padStart(2, '0')}<span> / {String(levels.length).padStart(2, '0')}</span></div>
+            <h2>{selected.title}</h2>
+            <div className="quiz-html" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(selected.html, { USE_PROFILES: { html: true } }) }} />
+            {selectedState === 'completed' ? <div className="solved-banner"><span className="solved-check">✓</span><div><b>Level complete.</b><small>Your time: {formatElapsed(completedForDifficulty[selected.id].elapsedMs)}{isDemo ? ' · saved on this device' : ' · saved to your account'}</small></div><span className="solved-stamp">NEXT LEVEL OPEN</span></div> : <form className="answer-form" onSubmit={handleSubmit}>
+              <label htmlFor="campaign-answer">YOUR ANSWER <span>TYPE IT, THEN HIT ENTER</span></label>
+              <div className="answer-field"><input id="campaign-answer" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="What’s your answer?" autoComplete="off" /><button className="button button-lime" type="submit" disabled={busy || !answer.trim()}>{busy ? 'Checking…' : 'Complete level'} <b>↗</b></button></div>
+              {!isDemo && !user && <p className="inline-hint">Sign in to save campaign progress and unlock levels across devices.</p>}
+              {submitError && <p className="campaign-error" role="alert">{submitError}</p>}
+            </form>}
+          </div>
+          <div className="puzzle-footer"><span>ONE LEVEL AT A TIME</span><span>THE NEXT STEP IS EARNED <b>↗</b></span></div>
+        </> : <div className="campaign-no-puzzle"><span className="empty-puzzle-mark">✳</span><h2>{levels.length ? 'You’ve cleared this path.' : 'Your first level is on its way.'}</h2><p>{levels.length ? 'Every published level in this difficulty is complete.' : 'Once a level is published, your campaign will begin here.'}</p>{isAdmin && <button className="button button-dark" onClick={onOpenAdmin}>Manage campaign levels ↗</button>}</div>}
+      </article>
+    </div>
+  </section>
+}
