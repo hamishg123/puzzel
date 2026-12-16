@@ -32,6 +32,7 @@ import {
 import { firebaseConfigured } from './lib/firebase'
 import { formatDate, formatElapsed, isValidPeriodKey, makeDemoPuzzles, normalizeAnswer, periodKey } from './lib/puzzle-utils'
 import { usePersistedPuzzleTimer } from './lib/use-persisted-puzzle-timer'
+import { shouldClaimFallbackUsername } from './lib/username-utils'
 import { PERIOD_LABELS, PERIODS, type AdminCampaignPuzzle, type AdminPuzzle, type CampaignCompletion, type CampaignPuzzle, type Completion, type LeaderboardEntry, type Period, type Profile, type PublicPlayerProfile, type Puzzle } from './types'
 
 const STORE_KEY = 'puzzel-demo-v1'
@@ -120,6 +121,7 @@ function App() {
   const [selectedPlayerLoading, setSelectedPlayerLoading] = useState(false)
   const [selectedPlayerError, setSelectedPlayerError] = useState('')
   const [profileReturnTab, setProfileReturnTab] = useState<Tab>('leaderboard')
+  const signupPendingRef = useRef(false)
   const profileUsernameRef = useRef(profile?.username ?? '')
   profileUsernameRef.current = profile?.username ?? ''
 
@@ -156,11 +158,12 @@ function App() {
     setCompletions([])
     setCampaignCompletions({})
     if (!user) return
+    const signupWasPending = signupPendingRef.current
     let active = true
     readProfile(user.uid).then(async (value) => {
       if (!active) return
       if (value) setProfile(value)
-      else {
+      else if (shouldClaimFallbackUsername(value, signupWasPending)) {
         const base = (user.displayName || user.email?.split('@')[0] || 'player').replace(/[^a-zA-Z0-9_]/g, '').slice(0, 14) || 'player'
         const fallback = `${base}_${user.uid.slice(0, 4)}`
         const username = await claimUsername(user.uid, fallback)
@@ -312,8 +315,15 @@ function App() {
     setBusy(true)
     setNotice('')
     try {
-      if (authMode === 'register') await register(email, password, name)
-      else await signIn(email, password)
+      if (authMode === 'register') {
+        signupPendingRef.current = true
+        try {
+          await register(email, password, name)
+          setProfile({ username: name.replace(/^@/, ''), createdAt: Date.now() })
+        } finally {
+          signupPendingRef.current = false
+        }
+      } else await signIn(email, password)
       setShowAuth(false)
       setNotice(authMode === 'register' ? 'Account created. Your first solve is waiting.' : 'You’re signed in. Welcome back.')
     } catch (error) {

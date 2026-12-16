@@ -47,8 +47,8 @@ export async function signIn(email: string, password: string) {
 export async function register(email: string, password: string, username: string) {
   const credential = await createUserWithEmailAndPassword(requireAuth(), email, password)
   try {
-    await claimUsername(credential.user.uid, username)
-    await updateProfile(credential.user, { displayName: username.trim() })
+    const claimedUsername = await claimUsername(credential.user.uid, username)
+    await updateProfile(credential.user, { displayName: claimedUsername })
   } catch (error) {
     await signOut(requireAuth())
     throw error
@@ -63,7 +63,7 @@ export async function logOut() {
 export async function claimUsername(uid: string, username: string) {
   const db = requireDb()
   const clean = username.trim().replace(/^@/, '')
-  const key = clean.toLocaleLowerCase()
+  const key = clean.toLowerCase()
   if (!/^[a-zA-Z0-9_]{3,20}$/.test(clean)) throw new Error('Use 3–20 letters, numbers, or underscores for your username.')
   const reservation = await runTransaction(ref(db, `usernames/${key}`), (current) => {
     if (current && current !== uid) return
@@ -74,8 +74,8 @@ export async function claimUsername(uid: string, username: string) {
   if (oldProfile?.username && oldProfile.username.toLowerCase() !== key) {
     await set(ref(db, `usernames/${oldProfile.username.toLowerCase()}`), null)
   }
-  await set(ref(db, `profiles/${uid}`), { username: key, createdAt: oldProfile?.createdAt ?? Date.now() })
-  return key
+  await set(ref(db, `profiles/${uid}`), { username: clean, createdAt: oldProfile?.createdAt ?? Date.now() })
+  return clean
 }
 
 export async function readProfile(uid: string): Promise<Profile | null> {
