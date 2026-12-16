@@ -120,6 +120,8 @@ function App() {
   const [selectedPlayerError, setSelectedPlayerError] = useState('')
   const [profileReturnTab, setProfileReturnTab] = useState<Tab>('leaderboard')
   const startedAt = useRef(performance.now())
+  const profileUsernameRef = useRef(profile?.username ?? '')
+  profileUsernameRef.current = profile?.username ?? ''
 
   useEffect(() => {
     if (isDemo) {
@@ -175,7 +177,7 @@ function App() {
     }, (error) => setNotice(`Firebase progress lookup failed: ${displayError(error)}`))
     const stopCampaignCompletions = watchCampaignCompletions(user.uid, (data) => {
       setCampaignCompletions(data)
-      const publicUsername = profile?.username || user.displayName || user.email?.split('@')[0] || 'player'
+      const publicUsername = profileUsernameRef.current || user.displayName || user.email?.split('@')[0] || 'player'
       void publishCampaignCompletionMarkers(user.uid, publicUsername, data).catch(() => undefined)
     }, (error) => setNotice(`Campaign progress lookup failed: ${displayError(error)}`))
     return () => {
@@ -184,7 +186,7 @@ function App() {
       stopCompletions()
       stopCampaignCompletions()
     }
-  }, [demo.campaignCompletions, demo.completions, isDemo, profile?.username, user])
+  }, [demo.campaignCompletions, demo.completions, isDemo, user])
 
   useEffect(() => {
     if (tab !== 'player' || !selectedPlayerUid) return
