@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import DOMPurify from 'dompurify'
 import type { User } from 'firebase/auth'
 import { campaignLevelState } from './lib/campaign-utils'
 import { formatElapsed } from './lib/puzzle-utils'
+import { usePersistedPuzzleTimer } from './lib/use-persisted-puzzle-timer'
 import { CAMPAIGN_DIFFICULTIES, CAMPAIGN_DIFFICULTY_LABELS, type CampaignCompletion, type CampaignDifficulty, type CampaignLeaderboardEntry, type CampaignPuzzle } from './types'
 
 const difficultyDescriptions: Record<CampaignDifficulty, string> = {
@@ -36,7 +37,6 @@ export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, us
   const [localCompletions, setLocalCompletions] = useState<Record<string, Record<string, CampaignCompletion>>>({})
   const [levelLeaderboard, setLevelLeaderboard] = useState<CampaignLeaderboardEntry[]>([])
   const [leaderboardError, setLeaderboardError] = useState('')
-  const startedAt = useRef(performance.now())
 
   const levels = useMemo(() => puzzles
     .filter((puzzle) => puzzle.difficulty === difficulty && puzzle.published)
@@ -51,11 +51,16 @@ export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, us
   const selectedState = selected ? campaignLevelState(selected, completedIds) : null
   const completedCount = levelsWithState.filter(({ state }) => state === 'completed').length
   const selectedCompletion = selected ? completedForDifficulty[selected.id] : undefined
+  const timerKey = selected ? `campaign:${difficulty}:${selected.id}` : null
+  const { getElapsedMs, clear: clearPuzzleTimer } = usePersistedPuzzleTimer(timerKey, selectedState === 'available')
+
+  useEffect(() => {
+    if (timerKey && selectedCompletion) clearPuzzleTimer()
+  }, [clearPuzzleTimer, selectedCompletion, timerKey])
 
   useEffect(() => {
     setAnswer('')
     setSubmitError('')
-    startedAt.current = performance.now()
   }, [difficulty, selected?.id])
 
   useEffect(() => {
@@ -84,9 +89,10 @@ export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, us
     }
     setBusy(true)
     setSubmitError('')
-    const elapsedMs = Math.max(1000, Math.round(performance.now() - startedAt.current))
+    const elapsedMs = Math.max(1000, Math.round(getElapsedMs()))
     try {
       const completion = await onSubmit(selected, answer, elapsedMs)
+      clearPuzzleTimer()
       setLocalCompletions((current) => ({
         ...current,
         [difficulty]: { ...(current[difficulty] ?? {}), [selected.id]: completion },
@@ -144,6 +150,7 @@ export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, us
             {selectedState === 'completed' ? <div className="solved-banner"><span className="solved-check">✓</span><div><b>Level complete.</b><small>Your time: {formatElapsed(completedForDifficulty[selected.id].elapsedMs)}{isDemo ? ' · saved on this device' : ' · saved to your account'}</small></div><span className="solved-stamp">NEXT LEVEL OPEN</span></div> : <form className="answer-form" onSubmit={handleSubmit}>
               <label htmlFor="campaign-answer">YOUR ANSWER <span>TYPE IT, THEN HIT ENTER</span></label>
               <div className="answer-field"><input id="campaign-answer" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="What’s your answer?" autoComplete="off" /><button className="button button-lime" type="submit" disabled={busy || !answer.trim()}>{busy ? 'Checking…' : 'Complete level'} <b>↗</b></button></div>
+              <p className="inline-hint">Unsolved level time is saved on this device and resumes when you return.</p>
               {!isDemo && !user && <p className="inline-hint">Sign in to save campaign progress and unlock levels across devices.</p>}
               {submitError && <p className="campaign-error" role="alert">{submitError}</p>}
             </form>}

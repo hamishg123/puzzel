@@ -6,6 +6,7 @@ A static, browser-delivered puzzle app backed directly by the owner's Firebase A
 ## User experience
 - Players can create an account, sign in, and sign out with Firebase email/password authentication.
 - The app presents daily, weekly, and monthly puzzles, supports answer submission, and records completed puzzles.
+- For an unsolved puzzle, elapsed solving time is saved per puzzle in the current browser and resumes after a refresh, switching cadence/level, or leaving and returning; an incorrect answer keeps the timer, and a successful solve clears its draft timer.
 - Answer matching is case-insensitive and ignores all whitespace, consistently across classic puzzles and campaign levels.
 - Each period has its own leaderboard showing username and completion time, and each account has completion statistics/history.
 - Public player profiles are openable from scoreboards and show username, total solved count, and completion totals by classic cadence and campaign difficulty; private answers, emails, and full account records are never exposed.
@@ -20,6 +21,7 @@ A static, browser-delivered puzzle app backed directly by the owner's Firebase A
 - Admin authorization is granted by an owner-set Firebase Realtime Database `/admins/{uid}: true` entry. UI checks are not a substitute for rules.
 - Puzzle HTML is sanitized before display; embedded scripts and event handlers are never executed.
 - Public profile statistics use minimal completion markers whose writes are authorized only when the matching private completion exists; profile-visible records never contain answer text or email addresses.
+- Public profile reads require the owner to publish the updated Realtime Database rules; the app does not deploy rules or change live Firebase data.
 - When Firebase configuration is absent, the app must clearly identify itself as a local demo and keep demo data in local browser storage rather than implying that it is connected to Firebase.
 - Firebase completion-time values are client-reported in a static-only deployment and are not cheat-proof. Documentation must state this limitation.
 

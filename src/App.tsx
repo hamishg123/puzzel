@@ -31,6 +31,7 @@ import {
 } from './lib/firebase-data'
 import { firebaseConfigured } from './lib/firebase'
 import { formatDate, formatElapsed, isValidPeriodKey, makeDemoPuzzles, normalizeAnswer, periodKey } from './lib/puzzle-utils'
+import { usePersistedPuzzleTimer } from './lib/use-persisted-puzzle-timer'
 import { PERIOD_LABELS, PERIODS, type AdminCampaignPuzzle, type AdminPuzzle, type CampaignCompletion, type CampaignPuzzle, type Completion, type LeaderboardEntry, type Period, type Profile, type PublicPlayerProfile, type Puzzle } from './types'
 
 const STORE_KEY = 'puzzel-demo-v1'
@@ -119,7 +120,6 @@ function App() {
   const [selectedPlayerLoading, setSelectedPlayerLoading] = useState(false)
   const [selectedPlayerError, setSelectedPlayerError] = useState('')
   const [profileReturnTab, setProfileReturnTab] = useState<Tab>('leaderboard')
-  const startedAt = useRef(performance.now())
   const profileUsernameRef = useRef(profile?.username ?? '')
   profileUsernameRef.current = profile?.username ?? ''
 
@@ -233,13 +233,19 @@ function App() {
     return items.find((puzzle) => puzzle.periodKey === currentKey) ?? items.sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null
   }, [activePeriod, currentKey, puzzles])
   const completion = currentPuzzle ? completions.find((row) => row.period === activePeriod && row.key === currentPuzzle.periodKey)?.completion : undefined
+  const timerKey = currentPuzzle ? `classic:${activePeriod}:${currentPuzzle.periodKey}` : null
+  const { getElapsedMs, clear: clearPuzzleTimer } = usePersistedPuzzleTimer(timerKey, tab === 'play' && !completion)
+
+  useEffect(() => {
+    if (timerKey && completion) clearPuzzleTimer()
+  }, [clearPuzzleTimer, completion, timerKey])
+
   const completionCount = completions.length
   const solvedPeriods = new Set(completions.map((row) => row.period)).size
   const username = profile?.username || user?.displayName || user?.email?.split('@')[0] || (isDemo ? 'guest' : 'player')
 
   useEffect(() => {
     setAnswer('')
-    startedAt.current = performance.now()
   }, [activePeriod, currentPuzzle?.periodKey])
 
   useEffect(() => {
@@ -267,7 +273,7 @@ function App() {
     }
     setBusy(true)
     setNotice('')
-    const elapsedMs = Math.max(1000, Math.round(performance.now() - startedAt.current))
+    const elapsedMs = Math.max(1000, Math.round(getElapsedMs()))
     try {
       if (isDemo) {
         const stored = demo.puzzles.find((puzzle) => puzzle.period === activePeriod && puzzle.periodKey === currentPuzzle.periodKey)
@@ -278,9 +284,11 @@ function App() {
         }
         const next = { ...demo, completions: { ...demo.completions, [`${activePeriod}/${currentPuzzle.periodKey}`]: { answer: normalizeAnswer(answer), elapsedMs, completedAt: Date.now() } } }
         setDemo(next)
+        clearPuzzleTimer()
         setNotice('Clean solve. You’re on the board.')
       } else {
         await submitCorrectAnswer(user!.uid, username, activePeriod, currentPuzzle.periodKey, answer, elapsedMs)
+        clearPuzzleTimer()
         setNotice('Clean solve. Your result is on the board.')
       }
       setAnswer('')
@@ -420,8 +428,8 @@ function App() {
             <section className="period-switch" aria-label="Puzzle cadence">{PERIODS.map((period, index) => <button key={period} className={`period-option ${activePeriod === period ? 'selected' : ''}`} onClick={() => setActivePeriod(period)}><span className="period-num">0{index + 1}</span><span>{PERIOD_LABELS[period]}</span><span className="period-key">{periodKey(period)}</span></button>)}</section>
             {currentPuzzle ? <section className="play-layout">
               <article className="puzzle-panel"><div className="puzzle-topline"><span className="puzzle-category"><i /> {activePeriod.toUpperCase()} PUZZLE</span><span className="puzzle-id">#{currentPuzzle.periodKey}</span></div><div className="puzzle-content"><div className="puzzle-number">01<span> / 01</span></div><h2>{currentPuzzle.title}</h2><div className="quiz-html" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(currentPuzzle.html, { USE_PROFILES: { html: true } }) }} />
-                {completion ? <div className="solved-banner"><span className="solved-check">✓</span><div><b>Solved. Nice work.</b><small>Your time: {formatElapsed(completion.elapsedMs)} · {isDemo ? 'saved on this device' : 'saved to your account'}</small></div><span className="solved-stamp">ON THE BOARD</span></div> : <form className="answer-form" onSubmit={handleSubmit}><label htmlFor="answer">YOUR ANSWER <span>TYPE IT, THEN HIT ENTER</span></label><div className="answer-field"><input id="answer" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="What’s your answer?" autoComplete="off" /><button className="button button-lime" type="submit" disabled={busy || !answer.trim()}>{busy ? 'Checking…' : 'Submit answer'} <b>↗</b></button></div>{!isDemo && !user && <p className="inline-hint">Sign in to save your solve and appear on the leaderboard.</p>}</form>}</div><div className="puzzle-footer"><span>NO HINTS. NO PRESSURE.</span><span>JUST YOU & THE PATTERN <b>↗</b></span></div></article>
-              <aside className="play-aside"><div className="aside-card aside-score"><div className="aside-card-head"><span>THIS PUZZLE’S BOARD</span><button onClick={() => setTab('leaderboard')}>FULL BOARD ↗</button></div>{leaderboard.length ? <div className="mini-board">{leaderboard.slice(0, 3).map((entry, index) => <div className="mini-row" key={entry.uid}><span className={`rank rank-${index + 1}`}>{String(index + 1).padStart(2, '0')}</span><span className="mini-player"><b>{entry.username}</b><small>{index === 0 ? 'QUICK THINKER' : 'PUZZLE PLAYER'}</small></span><strong>{formatElapsed(entry.elapsedMs)}</strong></div>)}</div> : <div className="empty-board"><div className="empty-mark">↗</div><b>First solve takes the top spot.</b><span>Make your move and claim it.</span></div>}<button className="text-link" onClick={() => setTab('leaderboard')}>SEE ALL SCORES <span>→</span></button></div><div className="aside-card aside-note"><span className="note-stamp">THE PUZZEL RULE</span><p>“A good puzzle doesn’t ask for more time. Just a different angle.”</p><div className="note-footer"><span>PUZZEL CLUB</span><span>EST. TODAY</span></div></div><div className="stats-strip"><div><span>PUZZLES DONE</span><b>{String(completionCount).padStart(2, '0')}</b></div><div><span>MODES TRIED</span><b>{String(solvedPeriods).padStart(2, '0')}<i> / 03</i></b></div></div></aside>
+                {completion ? <div className="solved-banner"><span className="solved-check">✓</span><div><b>Solved. Nice work.</b><small>Your time: {formatElapsed(completion.elapsedMs)} · {isDemo ? 'saved on this device' : 'saved to your account'}</small></div><span className="solved-stamp">ON THE BOARD</span></div> : <form className="answer-form" onSubmit={handleSubmit}><label htmlFor="answer">YOUR ANSWER <span>TYPE IT, THEN HIT ENTER</span></label><div className="answer-field"><input id="answer" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="What’s your answer?" autoComplete="off" /><button className="button button-lime" type="submit" disabled={busy || !answer.trim()}>{busy ? 'Checking…' : 'Submit answer'} <b>↗</b></button></div><p className="inline-hint">Unsolved puzzle time is saved on this device and resumes when you return.</p>{!isDemo && !user && <p className="inline-hint">Sign in to save your solve and appear on the leaderboard.</p>}</form>}</div><div className="puzzle-footer"><span>NO HINTS. NO PRESSURE.</span><span>JUST YOU & THE PATTERN <b>↗</b></span></div></article>
+              <aside className="play-aside"><div className="aside-card aside-score"><div className="aside-card-head"><span>THIS PUZZLE’S BOARD</span><button onClick={() => setTab('leaderboard')}>FULL BOARD ↗</button></div>{leaderboard.length ? <div className="mini-board">{leaderboard.slice(0, 3).map((entry, index) => <div className="mini-row" key={entry.uid}><span className={`rank rank-${index + 1}`}>{String(index + 1).padStart(2, '0')}</span><span className="mini-player"><b><button className="player-link" onClick={() => openPlayer(entry.uid, entry.username)}>{entry.username}</button></b><small>{index === 0 ? 'QUICK THINKER' : 'PUZZLE PLAYER'}</small></span><strong>{formatElapsed(entry.elapsedMs)}</strong></div>)}</div> : <div className="empty-board"><div className="empty-mark">↗</div><b>First solve takes the top spot.</b><span>Make your move and claim it.</span></div>}<button className="text-link" onClick={() => setTab('leaderboard')}>SEE ALL SCORES <span>→</span></button></div><div className="aside-card aside-note"><span className="note-stamp">THE PUZZEL RULE</span><p>“A good puzzle doesn’t ask for more time. Just a different angle.”</p><div className="note-footer"><span>PUZZEL CLUB</span><span>EST. TODAY</span></div></div><div className="stats-strip"><div><span>PUZZLES DONE</span><b>{String(completionCount).padStart(2, '0')}</b></div><div><span>MODES TRIED</span><b>{String(solvedPeriods).padStart(2, '0')}<i> / 03</i></b></div></div></aside>
             </section> : <div className="empty-puzzle"><div className="empty-puzzle-mark">✳</div><div><h2>No {PERIOD_LABELS[activePeriod].toLowerCase()} puzzle just yet.</h2><p>Check back soon. The next challenge is being set.</p>{isAdmin && <button className="button button-dark" onClick={() => setTab('admin')}>Create this puzzle ↗</button>}</div></div>}
             <section className="play-campaign-promo"><div><span className="note-stamp">THE LONG GAME</span><h2>Ready for more than one puzzle?</h2><p>Choose an Easy, Medium or Hard path. Solve each level to unlock the next, then check your time against other players.</p></div><button className="button button-lime" onClick={() => setTab('campaign')}>Explore Campaign & level boards ↗</button></section>
           </>}
