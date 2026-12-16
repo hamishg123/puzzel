@@ -35,7 +35,7 @@ export default function LeaderboardPage({
         <span className="board-person"><i>{entry.username.slice(0, 1).toUpperCase()}</i><b><button className="player-link" onClick={() => onOpenPlayer(entry.uid, entry.username)}>{entry.username}</button>{entry.uid === ownUid || (isDemo && entry.uid === 'demo-guest') ? <small>YOU</small> : null}</b></span>
         <strong>{formatElapsed(entry.elapsedMs)}</strong>
       </div>) : <div className="board-empty"><span>↗</span><b>It’s a clean slate.</b><p>Solve the puzzle to set the first time.</p><button className="button button-lime" onClick={onBackToPlay}>Back to the puzzle ↗</button></div>}
-      <div className="board-footnote">TIMES ARE SHOWN IN MINUTES : SECONDS <span>KEEP IT FUN. PLAY FAIR.</span></div>
+      <div className="board-footnote">TIMES ARE SHOWN AS MINUTES : SECONDS.HUNDREDTHS <span>KEEP IT FUN. PLAY FAIR.</span></div>
     </div>
   </section>
 }

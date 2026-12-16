@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { clearSavedPuzzleTime, readSavedPuzzleTime, savePuzzleTime, usePersistedPuzzleTimer } from './use-persisted-puzzle-timer'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { clearSavedPuzzleTime, readSavedPuzzleTime, savePuzzleTime, transferSavedPuzzleTime, usePersistedPuzzleTimer } from './use-persisted-puzzle-timer'
 
 type TimerResult = ReturnType<typeof usePersistedPuzzleTimer>
 let now = 0
@@ -45,6 +45,7 @@ afterEach(() => {
   act(() => root.unmount())
   container.remove()
   currentTimer = null
+  vi.useRealTimers()
 })
 
 describe('persisted puzzle timer storage', () => {
@@ -66,6 +67,14 @@ describe('persisted puzzle timer storage', () => {
     expect(readSavedPuzzleTime('classic:weekly:2026-W51')).toBe(2400)
   })
 
+  it('transfers a guest draft to a signed-in account and removes the guest copy', () => {
+    savePuzzleTime('classic:guest:daily:2026-12-16', 4200)
+    transferSavedPuzzleTime('classic:guest:daily:2026-12-16', 'classic:user:player-1:daily:2026-12-16')
+
+    expect(readSavedPuzzleTime('classic:guest:daily:2026-12-16')).toBe(0)
+    expect(readSavedPuzzleTime('classic:user:player-1:daily:2026-12-16')).toBe(4200)
+  })
+
   it('treats malformed storage as empty and ignores invalid elapsed values', () => {
     localStorage.setItem('puzzel-puzzle-times-v1', '{bad json')
     expect(readSavedPuzzleTime('classic:daily:2026-12-16')).toBe(0)
@@ -75,6 +84,26 @@ describe('persisted puzzle timer storage', () => {
 })
 
 describe('persisted puzzle timer lifecycle', () => {
+  it('refreshes the visible stopwatch while the puzzle is active', () => {
+    vi.useFakeTimers()
+    renderTimer('classic:daily:2026-12-16')
+    now = 12_345
+    act(() => vi.advanceTimersByTime(100))
+
+    expect(currentTimer?.elapsedMs).toBe(12_345)
+    expect(currentTimer?.getElapsedMs()).toBe(12_345)
+  })
+
+  it('keeps a guest timer after sign-in while switching future drafts to the account scope', () => {
+    renderTimer('classic:guest:daily:2026-12-16')
+    now = 3100
+    renderTimer('classic:user:player-1:daily:2026-12-16')
+
+    expect(currentTimer?.getElapsedMs()).toBe(3100)
+    expect(readSavedPuzzleTime('classic:guest:daily:2026-12-16')).toBe(0)
+    expect(readSavedPuzzleTime('classic:user:player-1:daily:2026-12-16')).toBe(3100)
+  })
+
   it('restores elapsed time after an unmount/remount refresh cycle and continues counting', () => {
     const key = 'classic:daily:2026-12-16'
     renderTimer(key)

@@ -37,10 +37,13 @@ export function normalizeAnswer(answer: string): string {
 }
 
 export function formatElapsed(milliseconds: number): string {
-  const seconds = Math.max(0, Math.floor(milliseconds / 1000))
+  if (!Number.isFinite(milliseconds)) return '—'
+  const centiseconds = Math.floor(Math.max(0, milliseconds) / 10)
+  const seconds = Math.floor(centiseconds / 100)
   const minutes = Math.floor(seconds / 60)
   const remainder = seconds % 60
-  return minutes > 0 ? `${minutes}:${String(remainder).padStart(2, '0')}` : `0:${String(remainder).padStart(2, '0')}`
+  const hundredths = centiseconds % 100
+  return `${minutes}:${String(remainder).padStart(2, '0')}.${String(hundredths).padStart(2, '0')}`
 }
 
 export function formatDate(date = new Date()): string {

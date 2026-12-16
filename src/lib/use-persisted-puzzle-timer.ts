@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 const STORAGE_KEY = 'puzzel-puzzle-times-v1'
 const monotonicNow = () => performance.now()
@@ -53,27 +53,50 @@ export function clearSavedPuzzleTime(key: string, storage: TimerStorage | null =
   }
 }
 
+export function transferSavedPuzzleTime(fromKey: string, toKey: string, storage: TimerStorage | null = browserStorage()) {
+  if (!storage || fromKey === toKey) return
+  const timers = readAll(storage)
+  const elapsed = timers[fromKey]
+  if (elapsed === undefined) return
+  timers[toKey] = Math.max(timers[toKey] ?? 0, elapsed)
+  delete timers[fromKey]
+  try {
+    storage.setItem(STORAGE_KEY, JSON.stringify(timers))
+  } catch {
+    // The account-scoped timer still starts even if migration cannot be persisted.
+  }
+}
+
 export function usePersistedPuzzleTimer(key: string | null, running = true, now: () => number = monotonicNow) {
   const elapsedMs = useRef(0)
   const segmentStartedAt = useRef<number | null>(null)
   const activeKey = useRef<string | null>(null)
+  const previousKey = useRef<string | null>(null)
+  const [displayElapsedMs, setDisplayElapsedMs] = useState(0)
 
   useEffect(() => {
     if (!key) {
+      previousKey.current = null
       activeKey.current = null
       elapsedMs.current = 0
       segmentStartedAt.current = null
+      setDisplayElapsedMs(0)
       return
     }
 
+    const priorKey = previousKey.current
+    if (priorKey && /^(classic|campaign):guest:/.test(priorKey) && /^(classic|campaign):user:/.test(key)) {
+      transferSavedPuzzleTime(priorKey, key)
+    }
+    previousKey.current = key
     activeKey.current = key
+    elapsedMs.current = readSavedPuzzleTime(key)
+    setDisplayElapsedMs(elapsedMs.current)
     if (!running) {
-      elapsedMs.current = readSavedPuzzleTime(key)
       segmentStartedAt.current = null
       return
     }
 
-    elapsedMs.current = readSavedPuzzleTime(key)
     segmentStartedAt.current = document.visibilityState === 'hidden' ? null : now()
 
     const persist = () => {
@@ -81,6 +104,11 @@ export function usePersistedPuzzleTimer(key: string | null, running = true, now:
       elapsedMs.current += Math.max(0, now() - segmentStartedAt.current)
       segmentStartedAt.current = null
       savePuzzleTime(key, elapsedMs.current)
+    }
+    const refreshDisplay = () => {
+      if (activeKey.current !== key) return
+      const current = elapsedMs.current + (segmentStartedAt.current !== null ? Math.max(0, now() - segmentStartedAt.current) : 0)
+      setDisplayElapsedMs(current)
     }
     const resume = () => {
       if (activeKey.current === key && segmentStartedAt.current === null && document.visibilityState !== 'hidden') {
@@ -97,12 +125,14 @@ export function usePersistedPuzzleTimer(key: string | null, running = true, now:
       segmentStartedAt.current = now()
       savePuzzleTime(key, elapsedMs.current)
     }, 1000)
+    const displayInterval = window.setInterval(refreshDisplay, 100)
 
     window.addEventListener('pagehide', persist)
     document.addEventListener('visibilitychange', handleVisibilityChange)
     return () => {
       persist()
       window.clearInterval(interval)
+      window.clearInterval(displayInterval)
       window.removeEventListener('pagehide', persist)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
       if (activeKey.current === key) {
@@ -124,8 +154,9 @@ export function usePersistedPuzzleTimer(key: string | null, running = true, now:
       elapsedMs.current = 0
       segmentStartedAt.current = null
       activeKey.current = null
+      setDisplayElapsedMs(0)
     }
   }, [key])
 
-  return { getElapsedMs, clear }
+  return { getElapsedMs, elapsedMs: displayElapsedMs, clear }
 }

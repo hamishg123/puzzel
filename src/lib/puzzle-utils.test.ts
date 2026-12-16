@@ -30,7 +30,10 @@ describe('puzzle answer and time helpers', () => {
   })
 
   it('formats elapsed time for rankings', () => {
-    expect(formatElapsed(42_000)).toBe('0:42')
-    expect(formatElapsed(125_000)).toBe('2:05')
+    expect(formatElapsed(42_347)).toBe('0:42.34')
+    expect(formatElapsed(125_999)).toBe('2:05.99')
+    expect(formatElapsed(60_000)).toBe('1:00.00')
+    expect(formatElapsed(-50)).toBe('0:00.00')
+    expect(formatElapsed(Number.NaN)).toBe('—')
   })
 })

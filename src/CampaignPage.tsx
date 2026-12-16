@@ -21,6 +21,8 @@ type CampaignPageProps = {
   isAdmin: boolean
   user: User | null
   username: string
+  timerScope: string
+  timerPaused: boolean
   onRequireAuth: () => void
   onOpenAdmin: () => void
   onOpenPlayer: (uid: string, fallbackUsername: string) => void
@@ -28,7 +30,7 @@ type CampaignPageProps = {
   onSubmit: (puzzle: CampaignPuzzle, answer: string, elapsedMs: number) => Promise<CampaignCompletion>
 }
 
-export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, user, username, onRequireAuth, onOpenAdmin, onOpenPlayer, onWatchLeaderboard, onSubmit }: CampaignPageProps) {
+export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, user, username, timerScope, timerPaused, onRequireAuth, onOpenAdmin, onOpenPlayer, onWatchLeaderboard, onSubmit }: CampaignPageProps) {
   const [difficulty, setDifficulty] = useState<CampaignDifficulty>('easy')
   const [selectedId, setSelectedId] = useState('')
   const [answer, setAnswer] = useState('')
@@ -51,8 +53,8 @@ export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, us
   const selectedState = selected ? campaignLevelState(selected, completedIds) : null
   const completedCount = levelsWithState.filter(({ state }) => state === 'completed').length
   const selectedCompletion = selected ? completedForDifficulty[selected.id] : undefined
-  const timerKey = selected ? `campaign:${difficulty}:${selected.id}` : null
-  const { getElapsedMs, clear: clearPuzzleTimer } = usePersistedPuzzleTimer(timerKey, selectedState === 'available')
+  const timerKey = selected ? `campaign:${timerScope}:${difficulty}:${selected.id}` : null
+  const { getElapsedMs, elapsedMs: timerElapsedMs, clear: clearPuzzleTimer } = usePersistedPuzzleTimer(timerKey, selectedState === 'available' && !timerPaused)
 
   useEffect(() => {
     if (timerKey && selectedCompletion) clearPuzzleTimer()
@@ -89,7 +91,7 @@ export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, us
     }
     setBusy(true)
     setSubmitError('')
-    const elapsedMs = Math.max(1000, Math.round(getElapsedMs()))
+    const elapsedMs = Math.max(0, Math.round(getElapsedMs()))
     try {
       const completion = await onSubmit(selected, answer, elapsedMs)
       clearPuzzleTimer()
@@ -148,7 +150,7 @@ export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, us
             <h2>{selected.title}</h2>
             <div className="quiz-html" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(selected.html, { USE_PROFILES: { html: true } }) }} />
             {selectedState === 'completed' ? <div className="solved-banner"><span className="solved-check">✓</span><div><b>Level complete.</b><small>Your time: {formatElapsed(completedForDifficulty[selected.id].elapsedMs)}{isDemo ? ' · saved on this device' : ' · saved to your account'}</small></div><span className="solved-stamp">NEXT LEVEL OPEN</span></div> : <form className="answer-form" onSubmit={handleSubmit}>
-              <label htmlFor="campaign-answer">YOUR ANSWER <span>TYPE IT, THEN HIT ENTER</span></label>
+              <div className="answer-form-top"><label htmlFor="campaign-answer">YOUR ANSWER <span>TYPE IT, THEN HIT ENTER</span></label><span className="live-timer" role="timer" aria-live="off"><small>TIME</small>{formatElapsed(timerElapsedMs)}</span></div>
               <div className="answer-field"><input id="campaign-answer" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="What’s your answer?" autoComplete="off" /><button className="button button-lime" type="submit" disabled={busy || !answer.trim()}>{busy ? 'Checking…' : 'Complete level'} <b>↗</b></button></div>
               <p className="inline-hint">Unsolved level time is saved on this device and resumes when you return.</p>
               {!isDemo && !user && <p className="inline-hint">Sign in to save campaign progress and unlock levels across devices.</p>}

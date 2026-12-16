@@ -110,6 +110,9 @@ h1 { font-size: clamp(38px, 4.5vw, 62px); line-height: .99; letter-spacing: -3.3
 .quiz-html .sequence span { color: #9fcf59; font-size: .7em; }
 .quiz-html .sequence-words { font-size: clamp(14px, 1.8vw, 20px); line-height: 2; word-break: break-word; }
 .answer-form { border-top: 1px solid #eae9ee; margin-top: 27px; padding-top: 21px; }
+.answer-form-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.live-timer { display: inline-flex; align-items: baseline; gap: 7px; color: var(--violet); font: 13px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.live-timer small { color: #898692; font: 8px var(--mono); letter-spacing: .7px; }
 .answer-form label, .admin-editor label { display: block; font: 9px var(--mono); letter-spacing: .8px; color: #716e7b; }
 .answer-form label span, .label-note { color: #aaa8b1; margin-left: 8px; font-size: 8px; }
 .answer-field { display: flex; gap: 9px; margin-top: 10px; }
@@ -192,6 +195,7 @@ h1 { font-size: clamp(38px, 4.5vw, 62px); line-height: .99; letter-spacing: -3.3
 .account-hero-score span { color: #c0bdcd; font: 8px var(--mono); }
 .account-hero-score b { font: 29px var(--mono); color: var(--lime); }
 .stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 19px; }
+.completion-breakdown { margin-top: -7px; }
 .stat-card { min-height: 116px; padding: 15px; background: #fff; border: 1px solid #e0dee5; border-radius: 5px; display: grid; align-content: space-between; }
 .stat-card > span { color: #85828f; font: 8px var(--mono); letter-spacing: .55px; }
 .stat-card > b { font-size: 25px; letter-spacing: -.8px; }
@@ -364,6 +368,8 @@ h1 { font-size: clamp(38px, 4.5vw, 62px); line-height: .99; letter-spacing: -3.3
   .puzzle-content > h2 { font-size: 20px; }
   .answer-field { display: grid; }
   .answer-field button { width: 100%; }
+  .answer-form-top { align-items: flex-start; }
+  .answer-form-top label span { display: block; margin: 5px 0 0; }
   .puzzle-footer { padding: 0 12px; font-size: 7px; }
   .play-aside { grid-template-columns: 1fr; }
   .aside-score { grid-row: auto; }
@@ -377,6 +383,7 @@ h1 { font-size: clamp(38px, 4.5vw, 62px); line-height: .99; letter-spacing: -3.3
   .account-hero h2 { font-size: 15px; }
   .account-hero-score b { font-size: 23px; }
   .stats-grid { gap: 6px; }
+  .completion-breakdown { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stat-card { min-height: 105px; padding: 10px; }
   .stat-card > span { font-size: 7px; }
   .stat-card > b { font-size: 20px; }
