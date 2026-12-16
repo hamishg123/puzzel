@@ -477,7 +477,7 @@ function App() {
 
           {tab === 'admin' && <AdminPanel puzzles={adminPuzzles} onSave={handleSavePuzzle} campaigns={adminCampaignPuzzles} onSaveCampaign={handleSaveCampaignPuzzle} onNotice={setNotice} isDemo={isDemo} user={user} />}
         </div>
-        <footer className="main-footer"><span>PUZZEL <i>©</i> 2026</span><span>ONE PUZZLE. ONE CLEAN SOLVE.</span><span>{isDemo ? 'LOCAL DEMO' : 'FIREBASE CONNECTED'}</span></footer>
+        <footer className="main-footer"><span>PUZZEL <i>©</i> 2026</span><span>ONE PUZZLE. ONE CLEAN SOLVE.</span><span>{isDemo ? 'LOCAL DEMO' : 'FIREBASE CONNECTED'}</span><a href="/brain-puzzles/">Brain puzzles &amp; quizzes</a></footer>
       </main>
 
       {notice && <div className="toast" role="status"><span className="toast-dot" />{notice}<button aria-label="Dismiss message" onClick={() => setNotice('')}>×</button></div>}

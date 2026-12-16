@@ -5,6 +5,7 @@ A static, browser-delivered puzzle app backed directly by the owner's Firebase A
 
 ## User experience
 - Players can create an account, sign in, and sign out with Firebase email/password authentication.
+- Public marketing pages expose useful, crawlable initial HTML with distinct page metadata, canonical and social URLs, structured site data, internal links, and an XML sitemap; authenticated account data stays out of indexable page content.
 - The username entered at signup is the player's profile and leaderboard name, preserving its capitalization; usernames are compared case-insensitively only for uniqueness.
 - The app presents daily, weekly, and monthly puzzles, supports answer submission, and records completed puzzles.
 - For an unsolved puzzle, elapsed solving time is saved per puzzle in the current browser and resumes after a refresh, switching cadence/level, or leaving and returning; an incorrect answer keeps the timer, and a successful solve clears its draft timer.

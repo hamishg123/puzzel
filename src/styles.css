@@ -266,6 +266,8 @@ h1 { font-size: clamp(38px, 4.5vw, 62px); line-height: .99; letter-spacing: -3.3
 
 .main-footer { min-height: 45px; padding: 0 5.1%; display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); color: #9a97a1; font: 8px var(--mono); letter-spacing: .5px; }
 .main-footer i { font-style: normal; }
+.main-footer a { color: inherit; text-decoration: none; }
+.main-footer a:hover { color: var(--violet); text-decoration: underline; }
 .toast { position: fixed; z-index: 20; bottom: 22px; right: 24px; max-width: min(480px, calc(100vw - 36px)); display: flex; gap: 10px; align-items: center; background: var(--violet); color: #fff; box-shadow: 0 8px 28px rgba(36,27,75,.22); padding: 13px 15px; border-radius: 4px; font-size: 11px; line-height: 1.4; animation: toast-in .18s ease-out; }
 .toast-dot { flex: 0 0 7px; }
 .toast button { margin-left: 8px; border: 0; background: transparent; color: #c4c0d0; font-size: 18px; }
