@@ -19,6 +19,7 @@ A static, browser-delivered puzzle app backed directly by the owner's Firebase A
 - If a private completion is saved but its public leaderboard row is not, the app must retry publication from saved completion history and distinguish a saved solve from a published leaderboard time.
 - Campaign completion and leaderboard publication failures must be observable to the player and retried when saved progress is next loaded; they must not be silently discarded.
 - Incorrect answers use simple feedback (“You got the answer wrong.”) and do not expose Firebase-rules implementation details; infrastructure failures remain distinct from wrong-answer feedback.
+- Three incorrect answers within 20 seconds trigger a 10-second cooldown shared by classic and campaign puzzles; persist it per account or browser device across refreshes, show the remaining time, and disable answer submission while active. Infrastructure failures do not count.
 - Public player profiles are openable from scoreboards and show username, total solved count, and completion totals by classic cadence and campaign difficulty; private answers, emails, and full account records are never exposed.
 - The Play tab links to Campaign, and each selected campaign level has a public fastest-solve leaderboard with player-profile links.
 - The admin panel supports creating and editing puzzle content as HTML, setting its answer, selecting a daily/weekly/monthly period key, and publishing or unpublishing it.

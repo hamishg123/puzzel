@@ -22,6 +22,8 @@ type CampaignPageProps = {
   user: User | null
   username: string
   timerScope: string
+  cooldownRemainingMs: number
+  cooldownMessage: string
   timerPaused: boolean
   onRequireAuth: () => void
   onOpenAdmin: () => void
@@ -30,7 +32,7 @@ type CampaignPageProps = {
   onSubmit: (puzzle: CampaignPuzzle, answer: string, elapsedMs: number) => Promise<CampaignCompletion>
 }
 
-export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, user, username, timerScope, timerPaused, onRequireAuth, onOpenAdmin, onOpenPlayer, onWatchLeaderboard, onSubmit }: CampaignPageProps) {
+export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, user, username, timerScope, cooldownRemainingMs, cooldownMessage, timerPaused, onRequireAuth, onOpenAdmin, onOpenPlayer, onWatchLeaderboard, onSubmit }: CampaignPageProps) {
   const [difficulty, setDifficulty] = useState<CampaignDifficulty>('easy')
   const [selectedId, setSelectedId] = useState('')
   const [answer, setAnswer] = useState('')
@@ -151,9 +153,10 @@ export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, us
             <div className="quiz-html" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(selected.html, { USE_PROFILES: { html: true } }) }} />
             {selectedState === 'completed' ? <div className="solved-banner"><span className="solved-check">✓</span><div><b>Level complete.</b><small>Your time: {formatElapsed(completedForDifficulty[selected.id].elapsedMs)}{isDemo ? ' · saved on this device' : ' · saved to your account'}</small></div><span className="solved-stamp">NEXT LEVEL OPEN</span></div> : <form className="answer-form" onSubmit={handleSubmit}>
               <div className="answer-form-top"><label htmlFor="campaign-answer">YOUR ANSWER <span>TYPE IT, THEN HIT ENTER</span></label><span className="live-timer" role="timer" aria-live="off"><small>TIME</small>{formatElapsed(timerElapsedMs)}</span></div>
-              <div className="answer-field"><input id="campaign-answer" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="What’s your answer?" autoComplete="off" /><button className="button button-lime" type="submit" disabled={busy || !answer.trim()}>{busy ? 'Checking…' : 'Complete level'} <b>↗</b></button></div>
+              <div className="answer-field"><input id="campaign-answer" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="What’s your answer?" autoComplete="off" disabled={busy || cooldownRemainingMs > 0} /><button className="button button-lime" type="submit" disabled={busy || !answer.trim() || cooldownRemainingMs > 0}>{busy ? 'Checking…' : cooldownRemainingMs > 0 ? 'Wait to answer' : 'Complete level'} <b>↗</b></button></div>
               <p className="inline-hint">Unsolved level time is saved on this device and resumes when you return.</p>
               {!isDemo && !user && <p className="inline-hint">Sign in to save campaign progress and unlock levels across devices.</p>}
+              {cooldownRemainingMs > 0 && <p className="cooldown-message" role="status">{cooldownMessage}</p>}
               {submitError && <p className="campaign-error" role="alert">{submitError}</p>}
             </form>}
           </div>

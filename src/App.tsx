@@ -6,6 +6,7 @@ import CampaignPage from './CampaignPage'
 import LeaderboardPage from './LeaderboardPage'
 import PublicPlayerPage from './PublicPlayerPage'
 import {
+  IncorrectAnswerError,
   claimUsername,
   logOut,
   publishCampaignCompletionMarkers,
@@ -34,6 +35,8 @@ import { firebaseConfigured } from './lib/firebase'
 import { summarizeAccountCompletions } from './lib/player-stats'
 import { formatDate, formatElapsed, isValidPeriodKey, makeDemoPuzzles, normalizeAnswer, periodKey } from './lib/puzzle-utils'
 import { usePersistedPuzzleTimer } from './lib/use-persisted-puzzle-timer'
+import { formatCooldownMessage } from './lib/answer-cooldown'
+import { useAnswerCooldown } from './lib/use-answer-cooldown'
 import { shouldClaimFallbackUsername } from './lib/username-utils'
 import { PERIOD_LABELS, PERIODS, type AdminCampaignPuzzle, type AdminPuzzle, type CampaignCompletion, type CampaignPuzzle, type Completion, type LeaderboardEntry, type Period, type Profile, type PublicPlayerProfile, type Puzzle } from './types'
 
@@ -274,6 +277,8 @@ function App() {
   }, [activePeriod, currentKey, puzzles])
   const completion = currentPuzzle ? completions.find((row) => row.period === activePeriod && row.key === currentPuzzle.periodKey)?.completion : undefined
   const timerScope = user ? `user:${user.uid}` : isDemo ? 'demo' : 'guest'
+  const { remainingMs: cooldownRemainingMs, getRemainingMs: getCooldownRemainingMs, recordWrongAnswer } = useAnswerCooldown(timerScope)
+  const cooldownMessage = cooldownRemainingMs > 0 ? formatCooldownMessage(cooldownRemainingMs) : ''
   const timerKey = currentPuzzle ? `classic:${timerScope}:${activePeriod}:${currentPuzzle.periodKey}` : null
   const { getElapsedMs, elapsedMs: timerElapsedMs, clear: clearPuzzleTimer } = usePersistedPuzzleTimer(timerKey, tab === 'play' && !completion && !showAuth)
 
@@ -309,6 +314,11 @@ function App() {
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
     if (!currentPuzzle || !answer.trim()) return
+    const cooldownMs = getCooldownRemainingMs()
+    if (cooldownMs > 0) {
+      setNotice(formatCooldownMessage(cooldownMs))
+      return
+    }
     if (!isDemo && !user) {
       setShowAuth(true)
       setNotice('Create an account or sign in to save a solve.')
@@ -324,11 +334,7 @@ function App() {
     try {
       if (isDemo) {
         const stored = demo.puzzles.find((puzzle) => puzzle.period === activePeriod && puzzle.periodKey === currentPuzzle.periodKey)
-        if (!stored || normalizeAnswer(answer) !== normalizeAnswer(stored.answer)) {
-          setNotice('You got the answer wrong.')
-          setBusy(false)
-          return
-        }
+        if (!stored || normalizeAnswer(answer) !== normalizeAnswer(stored.answer)) throw new IncorrectAnswerError()
         const next = { ...demo, completions: { ...demo.completions, [`${activePeriod}/${currentPuzzle.periodKey}`]: { answer: normalizeAnswer(answer), elapsedMs, completedAt: Date.now() } } }
         setDemo(next)
         clearPuzzleTimer()
@@ -342,6 +348,7 @@ function App() {
       }
       setAnswer('')
     } catch (error) {
+      if (error instanceof IncorrectAnswerError) recordWrongAnswer()
       setNotice(displayError(error))
     } finally {
       setBusy(false)
@@ -428,22 +435,29 @@ function App() {
   }
 
   async function handleCampaignSubmit(puzzle: CampaignPuzzle, submittedAnswer: string, elapsedMs: number): Promise<CampaignCompletion> {
-    if (isDemo) {
-      const stored = demo.campaignPuzzles.find((item) => item.difficulty === puzzle.difficulty && item.id === puzzle.id)
-      if (!stored || normalizeAnswer(submittedAnswer) !== normalizeAnswer(stored.answer)) throw new Error('You got the answer wrong.')
-      const completion: CampaignCompletion = { answer: normalizeAnswer(submittedAnswer), elapsedMs, completedAt: Date.now() }
-      setDemo({
-        ...demo,
-        campaignCompletions: {
-          ...demo.campaignCompletions,
-          [puzzle.difficulty]: { ...(demo.campaignCompletions[puzzle.difficulty] ?? {}), [puzzle.id]: completion },
-        },
-      })
-      return completion
+    const cooldownMs = getCooldownRemainingMs()
+    if (cooldownMs > 0) throw new Error(formatCooldownMessage(cooldownMs))
+    try {
+      if (isDemo) {
+        const stored = demo.campaignPuzzles.find((item) => item.difficulty === puzzle.difficulty && item.id === puzzle.id)
+        if (!stored || normalizeAnswer(submittedAnswer) !== normalizeAnswer(stored.answer)) throw new IncorrectAnswerError()
+        const completion: CampaignCompletion = { answer: normalizeAnswer(submittedAnswer), elapsedMs, completedAt: Date.now() }
+        setDemo({
+          ...demo,
+          campaignCompletions: {
+            ...demo.campaignCompletions,
+            [puzzle.difficulty]: { ...(demo.campaignCompletions[puzzle.difficulty] ?? {}), [puzzle.id]: completion },
+          },
+        })
+        return completion
+      }
+      if (!user) throw new Error('Sign in to save campaign progress.')
+      if (!profile?.username) throw new Error('Your account profile is still loading. Please try again in a moment.')
+      return await submitCampaignAnswer(user.uid, puzzle.difficulty, puzzle.id, submittedAnswer, elapsedMs)
+    } catch (error) {
+      if (error instanceof IncorrectAnswerError) recordWrongAnswer()
+      throw error
     }
-    if (!user) throw new Error('Sign in to save campaign progress.')
-    if (!profile?.username) throw new Error('Your account profile is still loading. Please try again in a moment.')
-    return submitCampaignAnswer(user.uid, puzzle.difficulty, puzzle.id, submittedAnswer, elapsedMs)
   }
 
   async function signOutUser() {
@@ -501,7 +515,7 @@ function App() {
             <section className="period-switch" aria-label="Puzzle cadence">{PERIODS.map((period, index) => <button key={period} className={`period-option ${activePeriod === period ? 'selected' : ''}`} onClick={() => setActivePeriod(period)}><span className="period-num">0{index + 1}</span><span>{PERIOD_LABELS[period]}</span><span className="period-key">{periodKey(period)}</span></button>)}</section>
             {currentPuzzle ? <section className="play-layout">
               <article className="puzzle-panel"><div className="puzzle-topline"><span className="puzzle-category"><i /> {activePeriod.toUpperCase()} PUZZLE</span><span className="puzzle-id">#{currentPuzzle.periodKey}</span></div><div className="puzzle-content"><div className="puzzle-number">01<span> / 01</span></div><h2>{currentPuzzle.title}</h2><div className="quiz-html" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(currentPuzzle.html, { USE_PROFILES: { html: true } }) }} />
-            {completion ? <div className="solved-banner"><span className="solved-check">✓</span><div><b>Solved. Nice work.</b><small>Your time: {formatElapsed(completion.elapsedMs)} · {isDemo ? 'saved on this device' : 'saved to your account'}</small></div><span className="solved-stamp">ON THE BOARD</span></div> : <form className="answer-form" onSubmit={handleSubmit}><div className="answer-form-top"><label htmlFor="answer">YOUR ANSWER <span>TYPE IT, THEN HIT ENTER</span></label><span className="live-timer" role="timer" aria-live="off"><small>TIME</small>{formatElapsed(timerElapsedMs)}</span></div><div className="answer-field"><input id="answer" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="What’s your answer?" autoComplete="off" /><button className="button button-lime" type="submit" disabled={busy || !answer.trim()}>{busy ? 'Checking…' : 'Submit answer'} <b>↗</b></button></div><p className="inline-hint">Unsolved puzzle time is saved on this device and resumes when you return.</p>{!isDemo && !user && <p className="inline-hint">Sign in to save your solve and appear on the leaderboard.</p>}</form>}</div><div className="puzzle-footer"><span>NO HINTS. NO PRESSURE.</span><span>JUST YOU & THE PATTERN <b>↗</b></span></div></article>
+            {completion ? <div className="solved-banner"><span className="solved-check">✓</span><div><b>Solved. Nice work.</b><small>Your time: {formatElapsed(completion.elapsedMs)} · {isDemo ? 'saved on this device' : 'saved to your account'}</small></div><span className="solved-stamp">ON THE BOARD</span></div> : <form className="answer-form" onSubmit={handleSubmit}><div className="answer-form-top"><label htmlFor="answer">YOUR ANSWER <span>TYPE IT, THEN HIT ENTER</span></label><span className="live-timer" role="timer" aria-live="off"><small>TIME</small>{formatElapsed(timerElapsedMs)}</span></div><div className="answer-field"><input id="answer" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="What’s your answer?" autoComplete="off" disabled={busy || cooldownRemainingMs > 0} /><button className="button button-lime" type="submit" disabled={busy || !answer.trim() || cooldownRemainingMs > 0}>{busy ? 'Checking…' : cooldownRemainingMs > 0 ? 'Wait to answer' : 'Submit answer'} <b>↗</b></button></div><p className="inline-hint">Unsolved puzzle time is saved on this device and resumes when you return.</p>{cooldownRemainingMs > 0 && <p className="cooldown-message" role="status">{cooldownMessage}</p>}{!isDemo && !user && <p className="inline-hint">Sign in to save your solve and appear on the leaderboard.</p>}</form>}</div><div className="puzzle-footer"><span>NO HINTS. NO PRESSURE.</span><span>JUST YOU & THE PATTERN <b>↗</b></span></div></article>
               <aside className="play-aside"><div className="aside-card aside-score"><div className="aside-card-head"><span>THIS PUZZLE’S BOARD</span><button onClick={() => setTab('leaderboard')}>FULL BOARD ↗</button></div>{leaderboard.length ? <div className="mini-board">{leaderboard.slice(0, 3).map((entry, index) => <div className="mini-row" key={entry.uid}><span className={`rank rank-${index + 1}`}>{String(index + 1).padStart(2, '0')}</span><span className="mini-player"><b><button className="player-link" onClick={() => openPlayer(entry.uid, entry.username)}>{entry.username}</button></b><small>{index === 0 ? 'QUICK THINKER' : 'PUZZLE PLAYER'}</small></span><strong>{formatElapsed(entry.elapsedMs)}</strong></div>)}</div> : <div className="empty-board"><div className="empty-mark">↗</div><b>First solve takes the top spot.</b><span>Make your move and claim it.</span></div>}<button className="text-link" onClick={() => setTab('leaderboard')}>SEE ALL SCORES <span>→</span></button></div><div className="aside-card aside-note"><span className="note-stamp">THE PUZZEL RULE</span><p>“A good puzzle doesn’t ask for more time. Just a different angle.”</p><div className="note-footer"><span>PUZZEL CLUB</span><span>EST. TODAY</span></div></div><div className="stats-strip"><div><span>PUZZLES DONE</span><b>{String(accountStats.total).padStart(2, '0')}</b></div><div><span>PUZZLE TYPES</span><b>{String(solvedTypes).padStart(2, '0')}<i> / 06</i></b></div></div></aside>
             </section> : <div className="empty-puzzle"><div className="empty-puzzle-mark">✳</div><div><h2>No {PERIOD_LABELS[activePeriod].toLowerCase()} puzzle just yet.</h2><p>Check back soon. The next challenge is being set.</p>{isAdmin && <button className="button button-dark" onClick={() => setTab('admin')}>Create this puzzle ↗</button>}</div></div>}
             <section className="play-campaign-promo"><div><span className="note-stamp">THE LONG GAME</span><h2>Ready for more than one puzzle?</h2><p>Choose an Easy, Medium or Hard path. Solve each level to unlock the next, then check your time against other players.</p></div><button className="button button-lime" onClick={() => setTab('campaign')}>Explore Campaign & level boards ↗</button></section>
@@ -517,6 +531,8 @@ function App() {
             user={user}
             username={username}
             timerScope={timerScope}
+            cooldownRemainingMs={cooldownRemainingMs}
+            cooldownMessage={cooldownMessage}
             timerPaused={showAuth}
             onRequireAuth={() => { setAuthMode('signin'); setShowAuth(true); setNotice('Sign in to save campaign progress.') }}
             onOpenAdmin={() => setTab('admin')}
