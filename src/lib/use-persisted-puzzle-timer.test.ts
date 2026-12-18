@@ -151,10 +151,18 @@ describe('persisted puzzle timer lifecycle', () => {
     const key = 'campaign:medium:003'
     renderTimer(key)
     now = 2200
-    // A failed answer does not call clear; a page lifecycle save keeps that progress.
-    act(() => window.dispatchEvent(new Event('pagehide')))
+    act(() => expect(currentTimer?.checkpoint()).toBe(2200))
     expect(readSavedPuzzleTime(key)).toBe(2200)
 
+    // A failed answer leaves the checkpoint in storage and the live timer running.
+    now = 2700
+    expect(currentTimer?.getElapsedMs()).toBe(2700)
+    act(() => expect(currentTimer?.checkpoint()).toBe(2700))
+    expect(readSavedPuzzleTime(key)).toBe(2700)
+
+    // Only a successful solve clears the active puzzle draft.
+    now = 3000
+    expect(currentTimer?.getElapsedMs()).toBe(3000)
     act(() => currentTimer?.clear())
     expect(readSavedPuzzleTime(key)).toBe(0)
     now = 4000

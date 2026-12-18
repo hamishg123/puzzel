@@ -36,6 +36,7 @@ import { summarizeAccountCompletions } from './lib/player-stats'
 import { formatDate, formatElapsed, isValidPeriodKey, makeDemoPuzzles, normalizeAnswer, periodKey } from './lib/puzzle-utils'
 import { usePersistedPuzzleTimer } from './lib/use-persisted-puzzle-timer'
 import { formatCooldownMessage } from './lib/answer-cooldown'
+import { restoreAnswerInputFocus } from './lib/answer-input'
 import { useAnswerCooldown } from './lib/use-answer-cooldown'
 import { shouldClaimFallbackUsername } from './lib/username-utils'
 import { PERIOD_LABELS, PERIODS, type AdminCampaignPuzzle, type AdminPuzzle, type CampaignCompletion, type CampaignPuzzle, type Completion, type LeaderboardEntry, type Period, type Profile, type PublicPlayerProfile, type Puzzle } from './types'
@@ -280,7 +281,7 @@ function App() {
   const { remainingMs: cooldownRemainingMs, getRemainingMs: getCooldownRemainingMs, recordWrongAnswer } = useAnswerCooldown(timerScope)
   const cooldownMessage = cooldownRemainingMs > 0 ? formatCooldownMessage(cooldownRemainingMs) : ''
   const timerKey = currentPuzzle ? `classic:${timerScope}:${activePeriod}:${currentPuzzle.periodKey}` : null
-  const { getElapsedMs, elapsedMs: timerElapsedMs, clear: clearPuzzleTimer } = usePersistedPuzzleTimer(timerKey, tab === 'play' && !completion && !showAuth)
+  const { checkpoint: checkpointPuzzleTimer, elapsedMs: timerElapsedMs, clear: clearPuzzleTimer } = usePersistedPuzzleTimer(timerKey, tab === 'play' && !completion && !showAuth)
 
   useEffect(() => {
     if (timerKey && completion) clearPuzzleTimer()
@@ -330,7 +331,8 @@ function App() {
     }
     setBusy(true)
     setNotice('')
-    const elapsedMs = Math.max(0, Math.round(getElapsedMs()))
+    const elapsedMs = Math.max(0, Math.round(checkpointPuzzleTimer()))
+    let shouldRestoreFocus = false
     try {
       if (isDemo) {
         const stored = demo.puzzles.find((puzzle) => puzzle.period === activePeriod && puzzle.periodKey === currentPuzzle.periodKey)
@@ -348,10 +350,14 @@ function App() {
       }
       setAnswer('')
     } catch (error) {
-      if (error instanceof IncorrectAnswerError) recordWrongAnswer()
-      setNotice(displayError(error))
+      shouldRestoreFocus = true
+      if (error instanceof IncorrectAnswerError) {
+        recordWrongAnswer()
+        setNotice('Not quite — your timer is still running. Try another answer.')
+      } else setNotice(displayError(error))
     } finally {
       setBusy(false)
+      if (shouldRestoreFocus) restoreAnswerInputFocus(() => document.getElementById('answer') as HTMLInputElement | null)
     }
   }
 

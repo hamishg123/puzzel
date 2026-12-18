@@ -11,14 +11,14 @@ A static, browser-delivered puzzle app backed directly by the owner's Firebase A
 - A player's profile must finish loading before a solve is submitted, so the leaderboard name matches the persisted profile required by Firebase rules.
 - The app presents daily, weekly, and monthly puzzles, supports answer submission, and records completed puzzles.
 - At phone widths, every primary area remains reachable through touch-friendly navigation, and content and form controls reflow without horizontal scrolling or forced browser zoom.
-- For an unsolved puzzle, elapsed solving time is saved per puzzle in the current browser and resumes after a refresh, switching cadence/level, or leaving and returning; an incorrect answer keeps the timer, and a successful solve clears its draft timer.
+- For an unsolved puzzle, elapsed solving time is saved per puzzle in the current browser and resumes after a refresh, switching cadence/level, or leaving and returning; each answer attempt checkpoints time, an incorrect answer keeps the timer running, and a successful solve clears its draft timer. After an unsuccessful submission, return focus to the answer field when it is available.
 - Answer matching is case-insensitive and ignores all whitespace, consistently across classic puzzles and campaign levels.
 - Each period has its own leaderboard showing username and completion time, and each account has completion statistics/history.
 - My Stats totals include daily, weekly, monthly, and completed campaign levels; show a count breakdown for each cadence and campaign difficulty.
 - While solving, show a live elapsed timer; persist time per puzzle across refresh/navigation, pause while the app is hidden or inactive, and submit the measured elapsed milliseconds without a forced one-second floor. Leaderboards display hundredths of a second and rank using the stored millisecond values.
 - If a private completion is saved but its public leaderboard row is not, the app must retry publication from saved completion history and distinguish a saved solve from a published leaderboard time.
 - Campaign completion and leaderboard publication failures must be observable to the player and retried when saved progress is next loaded; they must not be silently discarded.
-- Incorrect answers use simple feedback (“You got the answer wrong.”) and do not expose Firebase-rules implementation details; infrastructure failures remain distinct from wrong-answer feedback.
+- Incorrect answers show clear feedback that the answer was not correct and that the timer continues; do not expose Firebase-rules implementation details, and keep infrastructure failures distinct from wrong-answer feedback.
 - Three incorrect answers within 20 seconds trigger a 10-second cooldown shared by classic and campaign puzzles; persist it per account or browser device across refreshes, show the remaining time, and disable answer submission while active. Infrastructure failures do not count.
 - Public player profiles are openable from scoreboards and show username, total solved count, and completion totals by classic cadence and campaign difficulty; private answers, emails, and full account records are never exposed.
 - The Play tab links to Campaign, and each selected campaign level has a public fastest-solve leaderboard with player-profile links.

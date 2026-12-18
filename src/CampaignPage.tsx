@@ -4,6 +4,7 @@ import type { User } from 'firebase/auth'
 import { campaignLevelState } from './lib/campaign-utils'
 import { formatElapsed } from './lib/puzzle-utils'
 import { usePersistedPuzzleTimer } from './lib/use-persisted-puzzle-timer'
+import { restoreAnswerInputFocus } from './lib/answer-input'
 import { CAMPAIGN_DIFFICULTIES, CAMPAIGN_DIFFICULTY_LABELS, type CampaignCompletion, type CampaignDifficulty, type CampaignLeaderboardEntry, type CampaignPuzzle } from './types'
 
 const difficultyDescriptions: Record<CampaignDifficulty, string> = {
@@ -56,7 +57,7 @@ export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, us
   const completedCount = levelsWithState.filter(({ state }) => state === 'completed').length
   const selectedCompletion = selected ? completedForDifficulty[selected.id] : undefined
   const timerKey = selected ? `campaign:${timerScope}:${difficulty}:${selected.id}` : null
-  const { getElapsedMs, elapsedMs: timerElapsedMs, clear: clearPuzzleTimer } = usePersistedPuzzleTimer(timerKey, selectedState === 'available' && !timerPaused)
+  const { checkpoint: checkpointPuzzleTimer, elapsedMs: timerElapsedMs, clear: clearPuzzleTimer } = usePersistedPuzzleTimer(timerKey, selectedState === 'available' && !timerPaused)
 
   useEffect(() => {
     if (timerKey && selectedCompletion) clearPuzzleTimer()
@@ -93,7 +94,8 @@ export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, us
     }
     setBusy(true)
     setSubmitError('')
-    const elapsedMs = Math.max(0, Math.round(getElapsedMs()))
+    const elapsedMs = Math.max(0, Math.round(checkpointPuzzleTimer()))
+    let shouldRestoreFocus = false
     try {
       const completion = await onSubmit(selected, answer, elapsedMs)
       clearPuzzleTimer()
@@ -104,11 +106,15 @@ export default function CampaignPage({ puzzles, completions, isDemo, isAdmin, us
       setAnswer('')
     } catch (error) {
       const message = error instanceof Error ? error.message : ''
-      setSubmitError(message.toLowerCase().includes('permission_denied')
-        ? 'Your answer could not be checked right now. Please try again.'
-        : message || 'You got the answer wrong.')
+      shouldRestoreFocus = true
+      setSubmitError(message === 'You got the answer wrong.'
+        ? 'Not quite — your timer is still running. Try another answer.'
+        : message.toLowerCase().includes('permission_denied')
+          ? 'Your answer could not be checked right now. Your time has been kept; please try again.'
+          : message || 'Your answer could not be checked right now. Your time has been kept; please try again.')
     } finally {
       setBusy(false)
+      if (shouldRestoreFocus) restoreAnswerInputFocus(() => document.getElementById('campaign-answer') as HTMLInputElement | null)
     }
   }
 

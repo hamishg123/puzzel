@@ -147,6 +147,17 @@ export function usePersistedPuzzleTimer(key: string | null, running = true, now:
     return elapsedMs.current + (segmentStartedAt.current !== null ? Math.max(0, now() - segmentStartedAt.current) : 0)
   }, [key, now])
 
+  const checkpoint = useCallback(() => {
+    if (!key || activeKey.current !== key) return key ? readSavedPuzzleTime(key) : 0
+    if (segmentStartedAt.current !== null) {
+      elapsedMs.current += Math.max(0, now() - segmentStartedAt.current)
+      segmentStartedAt.current = now()
+    }
+    savePuzzleTime(key, elapsedMs.current)
+    setDisplayElapsedMs(elapsedMs.current)
+    return elapsedMs.current
+  }, [key, now])
+
   const clear = useCallback(() => {
     if (!key) return
     clearSavedPuzzleTime(key)
@@ -158,5 +169,5 @@ export function usePersistedPuzzleTimer(key: string | null, running = true, now:
     }
   }, [key])
 
-  return { getElapsedMs, elapsedMs: displayElapsedMs, clear }
+  return { getElapsedMs, checkpoint, elapsedMs: displayElapsedMs, clear }
 }
