@@ -370,16 +370,16 @@ export async function submitCorrectAnswer(
   let saved = (await get(ref(db, submissionPath))).val() as Completion | null
   if (!saved) {
     try {
-      await set(ref(db, submissionPath), {
+      const result = await runTransaction(ref(db, submissionPath), (current) => current ?? {
         answer: normalizeAnswer(answer),
         elapsedMs: safeElapsed,
         completedAt: serverTimestamp(),
-      })
+      }, { applyLocally: false })
+      saved = result.snapshot.val() as Completion | null
     } catch (error) {
       if (isPermissionDenied(error)) throw new IncorrectAnswerError()
       throw error
     }
-    saved = (await get(ref(db, submissionPath))).val() as Completion | null
     if (!saved) throw new Error('Your solve could not be confirmed. Please check your progress and try again.')
   }
   let leaderboardPublished = true
@@ -398,16 +398,16 @@ export async function submitCampaignAnswer(uid: string, difficulty: CampaignDiff
   const existing = (await get(ref(db, submissionPath))).val() as CampaignCompletion | null
   if (existing) return existing
   try {
-    await set(ref(db, submissionPath), {
+    const result = await runTransaction(ref(db, submissionPath), (current) => current ?? {
       answer: normalizeAnswer(answer),
       elapsedMs: safeElapsed,
       completedAt: serverTimestamp(),
-    })
+    }, { applyLocally: false })
+    const saved = result.snapshot.val() as CampaignCompletion | null
+    if (!saved) throw new Error('Your level could not be confirmed. Please check your campaign progress and try again.')
+    return saved
   } catch (error) {
     if (isPermissionDenied(error)) throw new IncorrectAnswerError()
     throw error
   }
-  const saved = (await get(ref(db, submissionPath))).val() as CampaignCompletion | null
-  if (!saved) throw new Error('Your level could not be confirmed. Please check your campaign progress and try again.')
-  return saved
 }

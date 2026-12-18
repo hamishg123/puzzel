@@ -51,13 +51,21 @@ function denied() {
   return Object.assign(new Error('PERMISSION_DENIED: Permission denied.'), { code: 'PERMISSION_DENIED' })
 }
 
+function commitSubmissionOnce() {
+  mocks.runTransaction.mockImplementationOnce(async (...args) => {
+    const update = args[1] as (current: unknown) => unknown
+    const value = update(null)
+    return { committed: true, snapshot: { val: () => value } }
+  })
+}
+
 describe('Firebase account and completion persistence', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.createUserWithEmailAndPassword.mockResolvedValue({ user: { uid: 'new-player', displayName: null } })
     mocks.deleteUser.mockResolvedValue(undefined)
     mocks.get.mockResolvedValue({ val: () => null })
-    mocks.runTransaction.mockResolvedValue({ committed: true })
+    mocks.runTransaction.mockResolvedValue({ committed: true, snapshot: { val: () => null } })
     mocks.serverTimestamp.mockReturnValue(1234)
     mocks.set.mockResolvedValue(undefined)
     mocks.update.mockResolvedValue(undefined)
@@ -95,13 +103,7 @@ describe('Firebase account and completion persistence', () => {
 
   it('saves a correct classic solve and publishes its saved time to the leaderboard', async () => {
     const submissionPath = 'submissions/player-1/daily/2026-12-16'
-    let saved: Record<string, unknown> | null = null
-    mocks.get.mockImplementation(async (target: { path: string }) => ({
-      val: () => target.path === submissionPath ? saved : null,
-    }))
-    mocks.set.mockImplementation(async (target: { path: string }, value: Record<string, unknown>) => {
-      if (target.path === submissionPath) saved = { ...value, completedAt: 1234 }
-    })
+    commitSubmissionOnce()
 
     const result = await submitCorrectAnswer('player-1', 'PatternPro', 'daily', '2026-12-16', '2 4', 8750)
 
@@ -109,6 +111,11 @@ describe('Firebase account and completion persistence', () => {
       completion: { answer: '24', elapsedMs: 8750, completedAt: 1234 },
       leaderboardPublished: true,
     })
+    expect(mocks.runTransaction).toHaveBeenCalledWith(
+      { database: mocks.database, path: submissionPath },
+      expect.any(Function),
+      { applyLocally: false },
+    )
     expect(mocks.set).toHaveBeenCalledWith(
       { database: mocks.database, path: 'leaderboards/daily/2026-12-16/player-1' },
       { username: 'PatternPro', elapsedMs: 8750, completedAt: 1234 },
@@ -116,22 +123,22 @@ describe('Firebase account and completion persistence', () => {
   })
 
   it('uses plain wrong-answer feedback when Firebase rejects the classic answer', async () => {
-    mocks.set.mockRejectedValueOnce(denied())
+    const submissionPath = 'submissions/player-1/daily/2026-12-16'
+    mocks.runTransaction.mockRejectedValueOnce(denied())
 
     await expect(submitCorrectAnswer('player-1', 'PatternPro', 'daily', '2026-12-16', 'wrong', 1000))
       .rejects.toMatchObject({ message: 'You got the answer wrong.' })
+    expect(mocks.runTransaction).toHaveBeenCalledWith(
+      { database: mocks.database, path: submissionPath },
+      expect.any(Function),
+      { applyLocally: false },
+    )
+    expect(mocks.set).not.toHaveBeenCalledWith({ database: mocks.database, path: submissionPath }, expect.anything())
   })
 
   it('keeps a saved solve when leaderboard publication fails', async () => {
-    const submissionPath = 'submissions/player-1/daily/2026-12-16'
-    let saved: Record<string, unknown> | null = null
-    mocks.get.mockImplementation(async (target: { path: string }) => ({
-      val: () => target.path === submissionPath ? saved : null,
-    }))
-    mocks.set.mockImplementation(async (target: { path: string }, value: Record<string, unknown>) => {
-      if (target.path === submissionPath) saved = { ...value, completedAt: 1234 }
-      else throw denied()
-    })
+    commitSubmissionOnce()
+    mocks.set.mockRejectedValue(denied())
 
     const result = await submitCorrectAnswer('player-1', 'PatternPro', 'daily', '2026-12-16', '24', 8750)
 
@@ -180,9 +187,30 @@ describe('Firebase account and completion persistence', () => {
   })
 
   it('uses plain wrong-answer feedback when the protected campaign answer check rejects a submission', async () => {
-    mocks.set.mockRejectedValueOnce(denied())
+    const submissionPath = 'campaignSubmissions/player-1/easy/001'
+    mocks.runTransaction.mockRejectedValueOnce(denied())
 
     await expect(submitCampaignAnswer('player-1', 'easy', '001', 'wrong', 1000))
       .rejects.toMatchObject({ message: 'You got the answer wrong.' })
+    expect(mocks.runTransaction).toHaveBeenCalledWith(
+      { database: mocks.database, path: submissionPath },
+      expect.any(Function),
+      { applyLocally: false },
+    )
+    expect(mocks.set).not.toHaveBeenCalledWith({ database: mocks.database, path: submissionPath }, expect.anything())
+  })
+
+  it('saves a correct campaign solve only after its transaction is confirmed', async () => {
+    const submissionPath = 'campaignSubmissions/player-1/easy/001'
+    commitSubmissionOnce()
+
+    const result = await submitCampaignAnswer('player-1', 'easy', '001', 'answer', 8750)
+
+    expect(result).toEqual({ answer: 'answer', elapsedMs: 8750, completedAt: 1234 })
+    expect(mocks.runTransaction).toHaveBeenCalledWith(
+      { database: mocks.database, path: submissionPath },
+      expect.any(Function),
+      { applyLocally: false },
+    )
   })
 })

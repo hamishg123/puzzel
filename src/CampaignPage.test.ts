@@ -16,6 +16,12 @@ const puzzle: CampaignPuzzle = {
   updatedAt: 1,
 }
 
+function readElapsedMs(text: string) {
+  const [minutesText, secondsText = '0.00'] = text.trim().replace(/^TIME/, '').trim().split(':')
+  const [seconds, centiseconds = '0'] = secondsText.split('.')
+  return (Number(minutesText) * 60 + Number(seconds)) * 1000 + Number(centiseconds) * 10
+}
+
 let container: HTMLDivElement
 let root: Root
 
@@ -77,6 +83,8 @@ describe('campaign incorrect-answer behavior', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }))
     })
     await act(async () => { vi.advanceTimersByTime(1500) })
+    const beforeSubmitMs = readElapsedMs(container.querySelector('[role="timer"]')?.textContent ?? '')
+    expect(beforeSubmitMs).toBeGreaterThanOrEqual(1500)
     input.focus()
     input.blur()
 
@@ -94,9 +102,14 @@ describe('campaign incorrect-answer behavior', () => {
     })
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('your timer is still running')
     expect(input.disabled).toBe(false)
+    const afterSubmitMs = readElapsedMs(container.querySelector('[role="timer"]')?.textContent ?? '')
+    expect(afterSubmitMs).toBeGreaterThanOrEqual(beforeSubmitMs)
 
     await act(async () => { vi.advanceTimersByTime(0) })
     expect(document.activeElement).toBe(input)
-    expect(JSON.parse(localStorage.getItem('puzzel-puzzle-times-v1') ?? '{}')['campaign:demo:easy:001']).toBeGreaterThanOrEqual(1500)
+    await act(async () => { vi.advanceTimersByTime(1000) })
+    const afterWrongAnswerMs = readElapsedMs(container.querySelector('[role="timer"]')?.textContent ?? '')
+    expect(afterWrongAnswerMs).toBeGreaterThan(afterSubmitMs)
+    expect(JSON.parse(localStorage.getItem('puzzel-puzzle-times-v1') ?? '{}')['campaign:demo:easy:001']).toBeGreaterThanOrEqual(beforeSubmitMs)
   })
 })
